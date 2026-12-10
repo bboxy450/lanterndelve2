@@ -43,7 +43,7 @@ dependencies = [
 [[package]]
 name = "bboxy450-wasm"
 version = "0.1.0"
-source = "git+https://github.com/bboxy450/bboxy450-wasm#641fdadfc52e69be8355a1bd021d3b2b7d6cba17"
+source = "git+https://github.com/bboxy450/bboxy450-wasm#ee970bbc53f24b4ba9367fd7ab48bc3ab1e11c74"
 dependencies = [
  "wasmtime",
 ]

@@ -31,6 +31,10 @@ Enter starts, `1` to `4` picks a hero. W A S D, the arrows, or the pointer walk;
 a door to use it. Q drinks, I the pack, K skills and perks, L the elements, T home, + and - zoom, `1` to
 `3` choose a card. Hover anything for what it is.
 
+**With a game pad** (web or Mac): the left stick or the cross walks, the right stick moves a pointer and A
+clicks with it. Start starts (and rises after a fall), B closes, X drinks, Y the pack, LB skills, RB the
+elements, Back home, LT and RT zoom, pressing the right stick hands the lantern to the built-in player.
+
 ## The cartridge
 
 Everything that must survive is `World` in `src/game.rs`: one block of plain numbers, no pointers. The

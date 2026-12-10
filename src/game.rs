@@ -223,6 +223,12 @@ pub const K_SHIFT: u32 = 260;
 /// The keys watched for a press (down this frame, up the last).
 const WATCH: [u32; 24] = [b'q' as u32, b'i' as u32, b'c' as u32, b'k' as u32, b't' as u32, b'h' as u32, b'=' as u32, b'-' as u32, b'b' as u32, b'l' as u32,
     b'1' as u32, b'2' as u32, b'3' as u32, K_ESC, K_ENTER, b'n' as u32, b'+' as u32, b'p' as u32, b'4' as u32, b'r' as u32, b'w' as u32, b'a' as u32, b's' as u32, b'd' as u32];
+/// The pad's buttons, as the keys they stand for (the host already makes the sticks and the cross the arrows,
+/// the right stick the pointer and A its button): Start, B, X drink, Y pack, LB skills, RB elements,
+/// Back recall, LT and RT zoom, the right stick pressed hands the lantern to the built-in player.
+const PAD_KEYS: [(u32, u32); 10] = [(9, K_ENTER), (1, K_ESC), (2, b'q' as u32), (3, b'i' as u32), (4, b'k' as u32), (5, b'l' as u32),
+    (8, b't' as u32), (6, b'-' as u32), (7, b'=' as u32), (11, b'b' as u32)];
+fn held(code: u32) -> bool { key(code) || PAD_KEYS.iter().any(|&(n, k)| k == code && key(bboxy450_wasm::key::PAD + n)) }
 pub fn pressed(w: &World, code: u32) -> bool { WATCH.iter().position(|&c| c == code).is_some_and(|i| w.keys[i] == 2) }
 
 /// What the windows and the bar ask for, from view.rs.
@@ -240,10 +246,10 @@ pub extern "C" fn frame(dt: f32) {
     boot(w);
     let dt = dt.clamp(0., 0.05);
     w.time += dt as f64;
-    for (n, &c) in WATCH.iter().enumerate() { let now = key(c); w.keys[n] = if now { if w.keys[n] == 0 { 2 } else { 1 } } else { 0 }; }
+    for (n, &c) in WATCH.iter().enumerate() { let now = held(c); w.keys[n] = if now { if w.keys[n] == 0 { 2 } else { 1 } } else { 0 }; }
     let tapped = i.tap != 0;
     w.ui_hover = view::over() as u8;
-    if tapped || WATCH.iter().any(|&c| key(c)) || [K_LEFT, K_RIGHT, K_UP, K_DOWN].iter().any(|&c| key(c)) { w.idle = 0.; } else { w.idle += dt; }
+    if tapped || WATCH.iter().any(|&c| held(c)) || [K_LEFT, K_RIGHT, K_UP, K_DOWN].iter().any(|&c| key(c)) { w.idle = 0.; } else { w.idle += dt; }
     // the fade: the screen goes dark, something happens, it comes back
     if w.fade != w.fade_to { let d = w.fade_to - w.fade; w.fade += d.signum() * d.abs().min(dt * 3.4); }
     if w.fade <= 0.001 && w.pending != P_NONE { on_dark(w); }
