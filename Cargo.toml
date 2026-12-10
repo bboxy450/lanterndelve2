@@ -1,0 +1,24 @@
+[package]
+name = "lanterndelve2"
+version = "0.1.0"
+edition = "2024"
+license-file = "LICENSE"
+repository = "https://github.com/bboxy450/lanterndelve2"
+description = "Lanterndelve, the autobattler action RPG, as a bboxy450-wasm cartridge"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+bboxy450-wasm = { git = "https://github.com/bboxy450/bboxy450-wasm", default-features = false }
+
+[dev-dependencies]
+bboxy450-wasm = { git = "https://github.com/bboxy450/bboxy450-wasm" }
+
+[profile.release]
+opt-level = "s"
+panic = "abort"
+lto = true
+strip = true
+
+[workspace]
