@@ -194,8 +194,8 @@ const fn pk(key: &'static str, name: &'static str, art: &'static str, stat: usiz
 pub const PERKS: [Perk; 12] = [
     pk("edge", "Whetstone", "sword", DMGPCT, 12., "+12% damage", 5),
     pk("haste", "Quick Hands", "daggers", APSPCT, 10., "+10% attack speed", 5),
-    pk("focus", "Clear Mind", "hour", CDPCT, 7., "Skills ready 7% sooner", 5),
-    pk("reach", "Wide Lantern", "sun", AREA, 15., "Rings, bursts, waves and splashes reach 15% further", 5),
+    pk("focus", "Clear Mind", "hourglass", CDPCT, 7., "Skills ready 7% sooner", 5),
+    pk("reach", "Wide Lantern", "lantern", AREA, 15., "Rings, bursts, waves and splashes reach 15% further", 5),
     pk("volley", "Spare Quiver", "fan", BOLTS, 1., "One more bolt in every throw", 3),
     pk("heart", "Stout Heart", "heart", LIFE, 25., "+25 life", 5),
     pk("mend", "Mending", "vine", LIFEREGEN, 1., "+1 life a second", 5),
@@ -203,7 +203,7 @@ pub const PERKS: [Perk; 12] = [
     pk("luck", "Keen Eye", "star", CRIT, 6., "+6% chance of a double blow", 5),
     pk("stride", "Fleet Foot", "boot", MOVEPCT, 8., "+8% movement", 5),
     pk("magnet", "Lodestone", "coin", MAGNET, 40., "Gold and draughts come to you from 40% further", 5),
-    pk("lore", "Lantern Lore", "book", XPPCT, 12., "Kills teach you 12% more", 5),
+    pk("lore", "Lantern Lore", "crown", XPPCT, 12., "Kills teach you 12% more", 5),
 ];
 pub fn perk(key: &str) -> usize { PERKS.iter().position(|p| p.key == key).unwrap() }
 /// Forging a worn item makes it this much more of everything it gives.
@@ -373,9 +373,9 @@ pub const UNIQUES: [Unique; 10] = [
     Unique { slot: OFFHAND, name: "Wisp Jar", art: "lantern", dmg: [0.; 2], aps: 0., base: &[(CDPCT, 6.)], stats: &[(LIFEREGEN, 0.8)], el: NONE, text: "A wisp flies with you and strikes what you strike." },
     Unique { slot: HEAD, name: "Seer's Circlet", art: "crown", dmg: [0.; 2], aps: 0., base: &[(ARMOR, 3.), (CDPCT, 5.)], stats: &[(SKILLSUP, 1.)], el: NONE, text: "Every mark you leave lasts half again as long." },
     Unique { slot: FEET, name: "Silver Spurs", art: "boot", dmg: [0.; 2], aps: 0., base: &[(ARMOR, 4.)], stats: &[(MOVEPCT, 15.)], el: NONE, text: "A kill makes you run faster for 3 seconds." },
-    Unique { slot: CHARM, name: "Hourglass", art: "hour", dmg: [0.; 2], aps: 0., base: &[], stats: &[(APSPCT, 8.)], el: NONE, text: "Your skills are ready a quarter sooner." },
+    Unique { slot: CHARM, name: "Hourglass", art: "hourglass", dmg: [0.; 2], aps: 0., base: &[], stats: &[(APSPCT, 8.)], el: NONE, text: "Your skills are ready a quarter sooner." },
     Unique { slot: CHARM, name: "Golden Idol", art: "coin", dmg: [0.; 2], aps: 0., base: &[], stats: &[(GOLDPCT, 60.), (FINDPCT, 25.)], el: NONE, text: "Gold you pick up mends you a little." },
-    Unique { slot: BODY, name: "Thornmail", art: "thorns", dmg: [0.; 2], aps: 0., base: &[(ARMOR, 10.)], stats: &[(THORNS, 6.), (LIFE, 20.)], el: NONE, text: "What strikes you is Poisoned." },
+    Unique { slot: BODY, name: "Thornmail", art: "thorn", dmg: [0.; 2], aps: 0., base: &[(ARMOR, 10.)], stats: &[(THORNS, 6.), (LIFE, 20.)], el: NONE, text: "What strikes you is Poisoned." },
 ];
 pub const PLAIN: u8 = 0;
 pub const MAGIC: u8 = 1;

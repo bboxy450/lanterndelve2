@@ -20,9 +20,9 @@ const STUB = `const toLin = (c) => (c <= 0.04045 ? c * 0.0773993808 : Math.pow(c
 class Color { set(h) { this.r = toLin((h >> 16 & 255) / 255); this.g = toLin((h >> 8 & 255) / 255); this.b = toLin((h & 255) / 255); return this; } }
 const THREE = { Color }; const litMaterial = () => null, glowMaterial = () => null;`;
 const code = readFileSync(join(src, 'src/models.js'), 'utf8').replace(/^import .*gfx\.js';$/m, STUB);
-writeFileSync(join(dir, 'models.mjs'), code);
+writeFileSync(join(dir, 'models.mjs'), code + '\nexport { M };\n');
 const data = await import(join(src, 'src/data.js'));
-const { Vox, vox } = await import(join(dir, 'models.mjs'));
+const { Vox, vox, M } = await import(join(dir, 'models.mjs'));
 
 // Record boxes instead of triangles. The per-box brightness jitter is the original's, baked into the colour.
 const toSrgb = (c) => (c <= 0.0031308 ? c * 12.92 : 1.055 * Math.pow(c, 1 / 2.4) - 0.055);
@@ -52,6 +52,8 @@ for (const s of Object.values(data.SHRINES)) add('stone', s[1]);
 for (const c of [0xffe08a, ...hexes(data.ELEMENTS)]) add('sentry', c);
 for (const c of [0xff3a4a, 0xffd24a]) add('ring', c);
 for (const p of Object.values(data.POTIONS)) add('i:potion', p[1]);
+// the pictures on the bar, the cards and the pack: every item, skill and perk model
+for (const n of Object.keys(M)) if (n.startsWith('i:') && n !== 'i:potion') add(n);
 const one = (m, k) => (Array.isArray(m) ? add(m[0], m[1]) : add(m, k));
 const looks = Object.entries(data.LOOKS).map(([key, L]) => ({
   key,

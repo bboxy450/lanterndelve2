@@ -40,10 +40,11 @@ it.
 
 | Command | What it does |
 |---|---|
-| `cargo build --release --target wasm32-unknown-unknown` | the cartridge, about 460 KB |
+| `cargo build --release --target wasm32-unknown-unknown` | the cartridge, about 520 KB |
 | `cargo test --release` | the rules, natively: every check of the original (reactions, items, the pack, the Keep, wardens, hordes, four 12-minute journeys of the built-in player); then build it and let the built-in player play three minutes on the real host (wasmtime), with no one at the keys; check it levels, meets a warden and survives a code swap. `PLAY_MINUTES=20` plays longer and prints the journey |
-| `node tools/models.mjs` | regenerate `src/models.rs` from the original's `src/models.js` (beside this folder): every model as the boxes its code builds |
-| `python3 tools/parity.py [scene ...]` | the same game (seed, hero, land) shot from the original in headless Chrome and from this cartridge in Lanternkit, side by side in `target/parity/`, with how far apart they are |
+| `node tools/models.mjs` | regenerate `src/models.rs` from the original's `src/models.js` (beside this folder): every model as the boxes its code builds, items and skills included |
+| `python3 tools/fonts.py` | regenerate `src/glyphs.rs` from the original's two pixel fonts (Silkscreen, Pixelify Sans; Pillow) |
+| `python3 tools/parity.py [scene ...]` | the same game (seed, hero, land) shot from the original in headless Chrome and from this cartridge in Lanternkit, side by side in `target/parity/`, with how far apart they are. Scenes: `title`, `pick`, a land (`vale`), a land with the interface (`vale+ui`), with a key pressed (`keep+i`, `keep+k`) or with the built-in player fighting (`mire+bot`) |
 
 ## The picture
 
@@ -57,4 +58,13 @@ are point lights; the fog of war lifts as the lantern passes; motes drift in eac
 
 `tools/parity.py` keeps it honest: with the windows hidden, the seven lands and the Keep differ from the
 original by 1 to 3 levels in 255 on average (blurred to an eighth, so noise and moving sparks count little).
+
+## The interface
+
+The windows, bar and top row follow the original's stylesheet pixel for pixel: its two fonts (Silkscreen for
+labels, Pixelify Sans for text, baked to bitmaps by `tools/fonts.py` and drawn as runs of pixels by
+`src/font.rs`), its stepped panels and gold buttons, a 96-pixel life block, six 64-pixel slots, the whole
+land on the minimap. The pictures in the slots, cards, pack and book are the models themselves, drawn small
+on the CPU by `src/icon.rs` as the original's `renderIcon` does (the same camera, three lights and 14-level
+dither), once each. With the interface shown, the parity scenes differ by 2 to 6 levels in 255; the title by 6.
 

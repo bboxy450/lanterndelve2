@@ -5,7 +5,7 @@
 """Side by side with the original: the same game (seed, hero, land) shot from Lanterndelve in headless Chrome and
 from this cartridge in lanternkit, put next to each other, with numbers to say how far apart they are.
 
-    python3 tools/parity.py [scene ...]        # scenes: title keep vale mire barrow ash frost storm hollow
+    python3 tools/parity.py [scene ...]        # scenes: title pick keep vale mire barrow ash frost storm hollow; `+ui` keeps the windows, `+i` (any key) presses it, `+bot` lets the built-in player fight
 
 Needs ../lanterndelve (served here on a free port), ../lanternkit, Chrome and Pillow. Writes target/parity/.
 Numbers per scene: mean brightness of each (0-255), the colour cast (mean r, g, b), and `diff`, the mean absolute
@@ -37,14 +37,21 @@ def serve():
 
 def shoot(scene, port):
     js, rs = os.path.join(OUT, scene + '-js.png'), os.path.join(OUT, scene + '-rs.png')
-    if scene == 'title':
+    # `vale+ui`: the same, with the bar and windows; `keep+i`: and the key i pressed (a window opened)
+    scene, _, extra = scene.partition('+')
+    ui, key = extra != '', extra if extra not in ('', 'ui', 'bot') else None
+    bot = extra == 'bot'  # `mire+bot`: the built-in player takes the cards and fights
+    if scene in ('title', 'pick'):  # `pick`: the title's button pressed, the heroes on the table
         url, boot, frames = f'http://127.0.0.1:{port}/', None, 240
+        if scene == 'pick': ui, key = True, None
     else:
         z = '' if scene == 'keep' else f'&zone={scene}'
-        url, boot, frames = f'http://127.0.0.1:{port}/?play&seed=3&hero={HEROES[scene]}{z}', f'3 {HEROES[scene]}' + ('' if scene == 'keep' else f' {scene}') + ' bare', 240
-    subprocess.run(['node', os.path.join(JS, 'tools', 'shot.mjs'), url, '960x600', 'wait:4500', 'eval:' + BARE, 'wait:100', 'shot:' + js], check=True, capture_output=True)
+        url, boot, frames = f'http://127.0.0.1:{port}/?play&seed=3&hero={HEROES[scene]}{z}' + ('&bot' if bot else ''), f'3 {HEROES[scene]}' + ('' if scene == 'keep' else f' {scene}') + ('' if ui else ' bare') + (' bot' if bot else ''), 240
+    subprocess.run(['node', os.path.join(JS, 'tools', 'shot.mjs'), url, '960x600', 'wait:4500'] + ([] if ui else ['eval:' + BARE]) + ([f'key:{key}', 'wait:400'] if key else []) + (['click:480,402', 'wait:600'] if scene == 'pick' else []) + ['wait:100', 'shot:' + js], check=True, capture_output=True)
     env = dict(os.environ)
     if boot: env['LANTERN_BOOT'] = boot
+    if key: env['LANTERN_PRESS'] = f'{frames - 30}:{key}'
+    if scene == 'pick': env['LANTERN_PRESS'] = f'{frames - 30}:13'
     wasm = os.path.join(ROOT, 'target', 'wasm32-unknown-unknown', 'release', 'lanterndelve2.wasm')
     subprocess.run(['cargo', 'run', '--release', '-q', '--', 'shot', wasm, rs, str(frames), f'{W}x{H}'], cwd=KIT, env=env, check=True, capture_output=True)
     return js, rs

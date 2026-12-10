@@ -329,6 +329,7 @@ pub const SIGHT: f32 = 9.5;
 fn reveal(g: &mut Game) {
     let (hx, hy) = (g.hero.x, g.hero.y);
     let z = &mut g.zone;
+    if z.safe != 0 { z.seen = [1; MT]; return; }
     for y in (hy - SIGHT).floor().max(0.) as i32..=((hy + SIGHT).ceil() as i32).min(z.h() - 1) {
         for x in (hx - SIGHT).floor().max(0.) as i32..=((hx + SIGHT).ceil() as i32).min(z.w() - 1) {
             if ((x as f32 + 0.5 - hx) as f64).hypot((y as f32 + 0.5 - hy) as f64) <= SIGHT as f64 { let i = z.idx(x, y); z.seen[i] = 1; }

@@ -24,3 +24,9 @@ mod view;
 mod models;
 #[cfg(target_arch = "wasm32")]
 mod scene;
+#[cfg(target_arch = "wasm32")]
+mod font;
+#[cfg(target_arch = "wasm32")]
+mod glyphs;
+#[cfg(target_arch = "wasm32")]
+mod icon;
