@@ -40,5 +40,21 @@ it.
 
 | Command | What it does |
 |---|---|
-| `cargo build --release --target wasm32-unknown-unknown` | the cartridge, about 370 KB |
+| `cargo build --release --target wasm32-unknown-unknown` | the cartridge, about 460 KB |
 | `cargo test --release` | the rules, natively: every check of the original (reactions, items, the pack, the Keep, wardens, hordes, four 12-minute journeys of the built-in player); then build it and let the built-in player play three minutes on the real host (wasmtime), with no one at the keys; check it levels, meets a warden and survives a code swap. `PLAY_MINUTES=20` plays longer and prints the journey |
+| `node tools/models.mjs` | regenerate `src/models.rs` from the original's `src/models.js` (beside this folder): every model as the boxes its code builds |
+| `python3 tools/parity.py [scene ...]` | the same game (seed, hero, land) shot from the original in headless Chrome and from this cartridge in Lanternkit, side by side in `target/parity/`, with how far apart they are |
+
+## The picture
+
+`src/scene.rs` is the original's `view.js` and `gfx.js`, rule for rule, drawn with bboxy450-wasm's `Look`
+(the same "3D pixel art" finish: small, HDR, tilt-shift, bloom, dithered levels, hard pixels). The land is
+built once per zone from the zone's types and heights: ground cells a quarter tile wide with the original's
+palette, noise and slope light, the cut edge in strata, water or lava, and the trees, mountains, reeds and
+stones its seeded hashes place. Every model (heroes, 31 foes, the Keep, chests, shrines) is the original's
+boxes, generated from its `models.js`. The moon lights and shadows it; lamps on things and the hero's lantern
+are point lights; the fog of war lifts as the lantern passes; motes drift in each land's air.
+
+`tools/parity.py` keeps it honest: with the windows hidden, the seven lands and the Keep differ from the
+original by 1 to 3 levels in 255 on average (blurred to an eighth, so noise and moving sparks count little).
+

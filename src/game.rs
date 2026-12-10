@@ -38,24 +38,19 @@ const P_TRAVEL: u8 = 3;
 const P_RESPAWN: u8 = 4;
 const P_TITLE: u8 = 5;
 
-pub const MAX_SPARKS: usize = 220;
+pub const MAX_SPARKS: usize = 500;
 pub const MAX_RINGS: usize = 32;
-pub const MAX_ARCS: usize = 24;
 pub const MAX_FLOATS: usize = 40;
 pub const MAX_DYING: usize = 24;
 pub const MAX_FLASH: usize = 24;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
-pub struct Spark { pub x: f32, pub y: f32, pub z: f32, pub vx: f32, pub vy: f32, pub vz: f32, pub t: f32, pub life: f32, pub size: f32, pub grav: f32, pub rgb: u32 }
+pub struct Spark { pub x: f32, pub y: f32, pub z: f32, pub vx: f32, pub vy: f32, pub vz: f32, pub t: f32, pub life: f32, pub size: f32, pub grav: f32, pub glow: f32, pub rgb: u32 }
 /// A ring on the ground, growing from `from` of its radius to all of it.
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct Ring { pub x: f32, pub y: f32, pub r: f32, pub from: f32, pub t: f32, pub life: f32, pub rgb: u32, pub disc: u32 }
-/// Lightning from one point to another.
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct Arc { pub x0: f32, pub y0: f32, pub x1: f32, pub y1: f32, pub t: f32, pub sky: u32, pub rgb: u32, pub seed: u32 }
 /// A word or a number rising from where it happened.
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -88,10 +83,17 @@ pub struct World {
     pub floats: [Float; MAX_FLOATS],
     pub sparks: [Spark; MAX_SPARKS],
     pub rings: [Ring; MAX_RINGS],
-    pub arcs: [Arc; MAX_ARCS],
     pub dying: [Dying; MAX_DYING],
     /// Foes struck a moment ago: (id, seconds of white left).
     pub hit_flash: [(u32, f32); MAX_FLASH],
+    /// Foes winding up a blow: (id, how far through the lunge, 1 to 0).
+    pub lunges: [(u32, f32); MAX_FLASH],
+    /// The flash light of lightning and blasts: x, y, z, intensity; and its colour.
+    pub fl: [f32; 4], pub fl_rgb: u32,
+    /// The newest drop already greeted with sparks.
+    pub drop_seen: u32,
+    /// Draw the world alone (see boot).
+    pub bare: u8,
     pub g: Game,
 }
 
@@ -126,6 +128,7 @@ pub extern "C" fn init() {
 /// The title screen looks down on a land with its fog lifted.
 fn title_scene(w: &mut World, seed: u32) {
     w.screen = TITLE;
+    w.view_h = 17.;
     w.modal = M_NONE;
     w.bot = 0;
     new_game_in(&mut w.g, seed, EMBER);
@@ -135,6 +138,40 @@ fn title_scene(w: &mut World, seed: u32) {
     w.g.nev = 0;
     w.cam = [w.g.zone.w as f32 / 2., w.g.zone.h as f32 / 2.];
     w.sparks = unsafe { core::mem::zeroed() };
+}
+/// A game set up from outside, as the original's `?play&seed=&hero=&zone=&level=&bot`: a message on the granted
+/// `boot` port, `seed hero [zone] [level] [bot] [bare]` (lanternkit shot takes it from LANTERN_BOOT); `bare` draws the
+/// world alone, without the bar and windows. For side-by-side pictures with the original (tools/parity.py).
+fn boot(w: &mut World) {
+    let mut buf = [0u8; 96];
+    let Ok(Some(n)) = bboxy450_wasm::guest::recv("boot", &mut buf) else { return };
+    let s = core::str::from_utf8(&buf[..n]).unwrap_or("");
+    let a: Vec<&str> = s.split_whitespace().collect();
+    let seed = a.first().and_then(|v| v.parse().ok()).unwrap_or(3u32);
+    let cls = HEROES.iter().position(|h| Some(&h.key) == a.get(1)).unwrap_or(EMBER);
+    let rest = a.get(2..).unwrap_or(&[]);
+    let zone = rest.iter().find_map(|k| LANDS.iter().position(|l| l.key == *k));
+    let level = rest.iter().find_map(|v| v.parse::<u32>().ok());
+    w.bare = rest.contains(&"bare") as u8;
+    let g = &mut w.g;
+    new_game_in(g, seed, cls);
+    if let Some(k) = zone {
+        let to = level.unwrap_or(LANDS[k].lvl);
+        g.found |= (2u32 << k) - 1;
+        while g.hero.level < to { let need = xp_to_next(g.hero.level) as f64 - g.hero.xp as f64; gain_xp(g, need); }
+        g.nev = 0;
+        travel(g, k as u8);
+    }
+    w.screen = PLAY;
+    w.modal = M_NONE;
+    w.bot = rest.contains(&"bot") as u8;
+    w.view_h = 9.5;
+    w.fade = 1.;
+    w.fade_to = 1.;
+    w.cam = [w.g.hero.x, w.g.hero.y];
+    w.sparks = unsafe { core::mem::zeroed() };
+    reveal(&mut w.g);
+    react(w);
 }
 fn start(w: &mut World, cls: u8, bot: bool) {
     w.pending = P_START;
@@ -152,6 +189,7 @@ fn on_dark(w: &mut World) {
             w.seed = seed;
             new_game_in(g, seed, w.pend_arg as usize);
             w.screen = PLAY;
+            w.view_h = 9.5;
             w.cam = [g.hero.x, g.hero.y];
             w.sparks = unsafe { core::mem::zeroed() };
             log(&format!("begin {} seed {seed}", HEROES[w.pend_arg as usize].key));
@@ -199,6 +237,7 @@ pub extern "C" fn frame(dt: f32) {
     let w = world();
     if w.tag != TAG { init(); }
     let i = input();
+    boot(w);
     let dt = dt.clamp(0., 0.05);
     w.time += dt as f64;
     for (n, &c) in WATCH.iter().enumerate() { let now = key(c); w.keys[n] = if now { if w.keys[n] == 0 { 2 } else { 1 } } else { 0 }; }
@@ -225,6 +264,7 @@ pub extern "C" fn frame(dt: f32) {
         for n in 0..4u8 { if pressed(w, b'1' as u32 + n as u32) { act(w, Act::Pick(n)); } }
     }
     fx_step(w, dt);
+    ambient(w, dt);
     if w.modal == M_OFFER { if w.g.hero.noffers == 0 { w.modal = M_NONE; } else { offer(&mut w.g); } } // its cards are drawn the first time it is looked at
     let acts = view::draw(w, &i);
     for a in acts { act(w, a); }
@@ -232,10 +272,25 @@ pub extern "C" fn frame(dt: f32) {
 }
 
 /// The camera the picture is drawn with: corner-on, the hero in the middle.
+/// Orthographic, from (40, 44, 40) off what it looks at, `view_h` tall; it shakes when the ground does.
 pub fn cam(w: &World) -> Cam {
-    let fov = 20f32;
-    let dist = w.view_h / (2. * (fov.to_radians() / 2.).tan());
-    Cam { target: [w.cam[0], 0., w.cam[1]], yaw: core::f32::consts::FRAC_PI_4, pitch: 0.66, dist, fov }
+    let r = |k: f64| ((w.time * 60.).floor() * k).sin().fract() as f32 * 43758.547 % 1.;
+    let (sx, sy) = ((r(12.9898).abs() - 0.5) * w.shake, (r(78.233).abs() - 0.5) * w.shake);
+    Cam { target: [w.cam[0] + sx, sy, w.cam[1] - sx], yaw: core::f32::consts::FRAC_PI_4, pitch: (44f32).atan2(40. * core::f32::consts::SQRT_2), dist: w.view_h, fov: 0. }
+}
+pub const DYING: f32 = 1. / 3.;
+/// The point of the ground under the pointer: down the ray until it meets the land (as the original's pick).
+pub fn pick(w: &World, px: f32, py: f32, sw: f32, sh: f32) -> Option<(f32, f32)> {
+    let z = &w.g.zone;
+    let (o, d) = cam(w).ray(px, py, sw, sh);
+    if d[1] >= -1e-4 { return None; }
+    let (mut t, end) = ((o[1] - 2.5) / -d[1], (o[1] + 1.) / -d[1]);
+    while t < end {
+        let (x, y, zz) = (o[0] + d[0] * t, o[1] + d[1] * t, o[2] + d[2] * t);
+        if y <= crate::scene::height_at(z, x, zz) || y <= -0.3 { return Some((x.clamp(0.01, z.w() as f32 - 0.01), zz.clamp(0.01, z.h() as f32 - 0.01))); }
+        t += 0.03;
+    }
+    None
 }
 
 fn play(w: &mut World, i: &bboxy450_wasm::RawInput, dt: f32) {
@@ -264,8 +319,10 @@ fn play(w: &mut World, i: &bboxy450_wasm::RawInput, dt: f32) {
     react(w);
     if w.bot == 0 && w.modal == M_NONE && w.g.hero.noffers > 0 && w.g.hero.dead == 0 { w.modal = M_OFFER; } // the built-in player chooses for itself
     let (hx, hy) = (w.g.hero.x, w.g.hero.y);
-    let k = (dt * 8.).min(1.);
-    w.cam = [w.cam[0] + (hx - w.cam[0]) * k, w.cam[1] + (hy - w.cam[1]) * k];
+    let z = &w.g.zone;
+    let goal = [hx.clamp(4., z.w() as f32 - 4.), hy.clamp(3., z.h() as f32 - 3.)];
+    let k = 1. - (-dt * 7.).exp();
+    w.cam = [w.cam[0] + (goal[0] - w.cam[0]) * k, w.cam[1] + (goal[1] - w.cam[1]) * k];
 }
 /// The fog lifts as the lantern passes.
 pub const SIGHT: f32 = 9.5;
@@ -282,7 +339,7 @@ fn reveal(g: &mut Game) {
 pub fn under(w: &World, px: f32, py: f32, sw: f32, sh: f32) -> (Option<usize>, Option<usize>, Option<(f32, f32)>) {
     let c = cam(w);
     let g = &w.g;
-    let ground = c.ground(px, py, sw, sh);
+    let ground = pick(w, px, py, sw, sh);
     let mut mob = None;
     if g.zone.safe == 0 {
         let mut bd = 30f32;
@@ -371,7 +428,7 @@ fn react(w: &mut World) {
         let near = ((e.x - w.g.hero.x) as f64).hypot((e.y - w.g.hero.y) as f64) < (SIGHT + 4.) as f64;
         let bot = w.bot != 0;
         match e.t {
-            E_ZONE => { let l = &LANDS[e.kind as usize]; banner(w, l.name, LOOKS[LAND_LOOK[e.kind as usize]].mote); w.cam = [w.g.hero.x, w.g.hero.y]; w.sparks = unsafe { core::mem::zeroed() }; w.rings = unsafe { core::mem::zeroed() }; w.arcs = unsafe { core::mem::zeroed() }; w.dying = unsafe { core::mem::zeroed() }; log(&format!("zone {} level {}", l.key, w.g.hero.level)); }
+            E_ZONE => { let l = &LANDS[e.kind as usize]; banner(w, l.name, LOOKS[LAND_LOOK[e.kind as usize]].mote); w.cam = [w.g.hero.x, w.g.hero.y]; w.sparks = unsafe { core::mem::zeroed() }; w.rings = unsafe { core::mem::zeroed() }; w.dying = unsafe { core::mem::zeroed() }; log(&format!("zone {} level {}", l.key, w.g.hero.level)); }
             E_GATE => if !bot { w.modal = M_GATE },
             E_SHOP => if !bot { w.modal = M_SHOP },
             E_REST => toast(w, "You rest by the hearth. Your life is whole.", 0x9be07a),
@@ -389,62 +446,62 @@ fn react(w: &mut World) {
                     float(w, e.x + jx, e.y, &s, if burn { 0xffb040 } else { tint.unwrap_or(0xffffff) }, e.a == 0);
                 }
                 let c = if burn { 0xff8a2a } else { tint.unwrap_or(0xffd9a0) };
-                burst(w, e.x, e.y, 0.5, (4. + e.n as f32 / 3.).min(14.) as usize, c, 2.6, 2.4, 0.5);
+                burst(w, e.x, e.y, 0.5, (4. + e.n as f32 / 3.).min(14.) as usize, Fly { speed: 2.6, up: 2.4, ..fly(c) });
             }
             E_HURT => {
                 float(w, e.x, e.y, &format!("{}", e.n), 0xff5a4a, false);
                 w.flash = (0.12 + e.n as f32 / w.g.hero.d.life).min(0.4);
                 w.shake = 0.18;
-                burst(w, e.x, e.y, 0.6, 10, 0xff4a3a, 3., 2.5, 0.5);
+                burst(w, e.x, e.y, 0.6, 10, Fly { speed: 3., up: 2.5, ..fly(0xff4a3a) });
             }
             E_DIE => {
                 if !near { continue; }
                 if let Some(slot) = w.dying.iter().position(|d| d.t <= 0.) {
                     let m = w.g.mobs[..w.g.nmobs as usize].iter().find(|m| m.id == e.id).copied();
-                    if let Some(m) = m { w.dying[slot] = Dying { x: m.x, y: m.y, r: m.r, face: m.face, t: 0.6, key: m.key, champ: m.champ, _p: [0; 2] }; }
+                    if let Some(m) = m { w.dying[slot] = Dying { x: m.x, y: m.y, r: m.r, face: m.face, t: DYING, key: m.key, champ: m.champ, _p: [0; 2] }; }
                 }
                 let boss = e.a != 0;
-                burst(w, e.x, e.y, 0.5, if boss { 90 } else { 26 }, 0xd8d0ff, if boss { 6. } else { 3.4 }, 3.6, 0.8);
+                burst(w, e.x, e.y, 0.5, if boss { 90 } else { 26 }, Fly { speed: if boss { 6. } else { 3.4 }, up: 3.6, life: 0.8, size: 0.09, ..fly(0xd8d0ff) });
                 if boss { w.shake = 0.6; log(&format!("warden {} falls", FOES[e.kind as usize].key)); }
             }
             E_REACT => {
                 if !near { continue; }
                 let (label, col, sp) = REACT[e.kind as usize];
                 float(w, e.x, e.y + 0.1, label, col, true);
-                if sp > 0 { burst(w, e.x, e.y, 0.6, sp as usize, col, if e.kind == R_EXPLODE { 6. } else { 3.4 }, 4., 0.8); }
-                if e.kind == R_EXPLODE { ring(w, e.x, e.y, 2.5, 0xffb040, 0.3, 0., false); w.shake = 0.4; }
+                if sp > 0 { burst(w, e.x, e.y, 0.6, sp as usize, Fly { speed: if e.kind == R_EXPLODE { 6. } else { 3.4 }, up: 4., life: 0.8, size: 0.1, ..fly(col) }); }
+                if e.kind == R_EXPLODE { ring(w, e.x, e.y, 2.5, 0xffb040, 0.3, 0.2, false); w.shake = 0.4; flash_light(w, e.x, e.y, 0xffb040, 60.); }
             }
-            E_ARC => { if near { arc(w, e.x, e.y, e.x1, e.y1, if e.a == 1 { 0xffd060 } else { 0xc9a0ff }, e.a == 2); } }
+            E_ARC => { if near { bolt(w, e.x, e.y, e.x1, e.y1, if e.a == 1 { 0xffd060 } else { 0xc9a0ff }); } }
             E_CAST => {
                 let c = el_color(e.kind);
                 let (hx, hy) = (w.g.hero.x, w.g.hero.y);
                 w.lunge = 1.;
                 match e.a {
-                    NOVA => { ring(w, hx, hy, e.r, c, 0.32, 0., false); w.shake = 0.2; }
-                    BURST => ring(w, e.x, e.y, e.r, c, 0.3, 0., false),
+                    NOVA => { ring(w, hx, hy, e.r, c, 0.32, 0.2, false); w.shake = 0.2; }
+                    BURST => ring(w, e.x, e.y, e.r, c, 0.3, 0.2, false),
                     CONE => for _ in 0..26 {
                         let a = e.x1 + (vr(w) - 0.5) * 1.6;
                         let d = 0.6 + vr(w) * (e.r - 0.6);
-                        burst(w, hx + a.cos() * d, hy + a.sin() * d, 0.5, 2, c, 1.4, 2.2, 0.5);
+                        burst(w, hx + a.cos() * d, hy + a.sin() * d, 0.5, 2, Fly { speed: 1.4, up: 2.2, grav: 2., life: 0.5, size: 0.1, glow: 4., ..fly(c) });
                     },
-                    DASH | BUFF => burst(w, hx, hy, 0.6, 22, c, 2.4, 3., 0.6),
+                    DASH | BUFF => burst(w, hx, hy, 0.6, 22, Fly { speed: 2.4, up: 3., grav: 2., ..fly(c) }),
                     _ => {}
                 }
             }
-            E_SPLASH => if near { ring(w, e.x, e.y, e.r, el_color(e.kind), 0.28, 0., false) },
-            E_NOVA => if near { ring(w, e.x, e.y, e.r, 0xff5a4a, 0.3, 0., false); w.shake = 0.35; },
-            E_WIND => if near && e.r > 0. { ring(w, e.x, e.y, e.r, 0xff3a2a, e.x1, 1., true) },
+            E_SPLASH => if near { ring(w, e.x, e.y, e.r, el_color(e.kind), 0.28, 0.2, false) },
+            E_NOVA => if near { ring(w, e.x, e.y, e.r, 0xff5a4a, 0.3, 0.2, false); w.shake = 0.35; },
+            E_WIND => if near { lunge_mob(w, e.id); if e.r > 0. { ring(w, e.x, e.y, e.r, 0xff3a2a, e.x1, 1., true) } },
             E_SWING => { w.lunge = 1.; if e.r > 0. { let (hx, hy) = (w.g.hero.x, w.g.hero.y); ring(w, hx, hy, e.r, el_color(e.kind), 0.16, 0.5, true); } }
             E_HEX => float(w, e.x, e.y + 0.2, "Weakened", 0x9ad0ff, true),
             E_PICK => {
                 if e.n > 0 { float(w, e.x, e.y, &format!("+{}", e.n), 0xf2c14a, true); }
                 if e.b != 0 { if let Some(it) = w.g.hero.inv().last() { let s = it.name().to_string(); toast(w, &s, RARITY[it.rarity as usize].1); } }
             }
-            E_DRINK => { let (hx, hy) = (w.g.hero.x, w.g.hero.y); burst(w, hx, hy, 0.6, 16, 0xff5a4a, 1.4, 3., 0.8); }
+            E_DRINK => { let (hx, hy) = (w.g.hero.x, w.g.hero.y); burst(w, hx, hy, 0.6, 16, Fly { speed: 1.4, up: 3., grav: 1., life: 0.8, ..fly(0xff5a4a) }); }
             E_LEVEL => {
                 banner(w, &format!("Level {}", e.n), 0xc08aff);
                 let (hx, hy) = (w.g.hero.x, w.g.hero.y);
-                burst(w, hx, hy, 0.6, 60, 0xc08aff, 3., 5., 1.);
+                burst(w, hx, hy, 0.6, 60, Fly { speed: 3., up: 5., grav: 3., life: 1., ..fly(0xc08aff) });
                 log(&format!("level {}", e.n));
             }
             E_FULL => toast(w, "Your pack is full.", 0xffd98a),
@@ -465,23 +522,75 @@ fn react(w: &mut World) {
 }
 
 // --- sparks, rings, lightning and words ------------------------------------------------------------------
-pub fn burst(w: &mut World, x: f32, y: f32, h: f32, n: usize, rgb: u32, speed: f32, up: f32, life: f32) {
+/// How a burst of sparks flies: the original's Sparks.burst options, with its defaults.
+#[derive(Clone, Copy)]
+pub struct Fly { pub rgb: u32, pub glow: f32, pub speed: f32, pub up: f32, pub life: f32, pub size: f32, pub grav: f32, pub spread: f32 }
+pub const FLY: Fly = Fly { rgb: 0xffa040, glow: 3., speed: 3., up: 2., life: 0.6, size: 0.07, grav: 9., spread: 0.3 };
+pub fn fly(rgb: u32) -> Fly { Fly { rgb, ..FLY } }
+/// `n` sparks from `h` above the ground at (`x`, `y`). The oldest give way when all are flying.
+pub fn burst(w: &mut World, x: f32, y: f32, h: f32, n: usize, f: Fly) {
+    let base = crate::scene::height_at(&w.g.zone, x, y) + h;
     for _ in 0..n {
-        let Some(i) = w.sparks.iter().position(|s| s.t <= 0.) else { return };
+        let i = w.sparks.iter().position(|s| s.t <= 0.).unwrap_or_else(|| (w.vis as usize) % MAX_SPARKS);
         let a = vr(w) * 6.283;
-        let s = speed * (0.3 + vr(w) * 0.7);
-        let (vz, l, sz) = (up * (0.4 + vr(w) * 0.8), life * (0.6 + vr(w) * 0.6), 0.05 + vr(w) * 0.06);
-        w.sparks[i] = Spark { x, y, z: h, vx: a.cos() * s, vy: a.sin() * s, vz, t: l, life: l, size: sz, grav: 6., rgb };
+        let s = f.speed * (0.4 + vr(w) * 0.8);
+        let (px, pz, py) = (x + (vr(w) - 0.5) * f.spread, y + (vr(w) - 0.5) * f.spread, base + (vr(w) - 0.5) * f.spread);
+        let (vz, l, sz) = (f.up * (0.5 + vr(w)), f.life * (0.6 + vr(w) * 0.7), f.size * (0.6 + vr(w) * 0.8));
+        w.sparks[i] = Spark { x: px, y: pz, z: py, vx: a.cos() * s, vy: a.sin() * s, vz, t: l, life: l, size: sz, grav: f.grav, glow: f.glow, rgb: f.rgb };
     }
+}
+fn flash_light(w: &mut World, x: f32, y: f32, rgb: u32, i: f32) {
+    w.fl = [x, crate::scene::height_at(&w.g.zone, x, y) + 1., y, i];
+    w.fl_rgb = rgb;
+}
+/// Lightning: a line of hot sparks, and a flash where it lands.
+fn bolt(w: &mut World, x0: f32, y0: f32, x1: f32, y1: f32, rgb: u32) {
+    let n = 3usize.max((((x1 - x0) as f64).hypot((y1 - y0) as f64) * 3.).ceil() as usize);
+    for i in 0..=n {
+        let k = i as f32 / n as f32;
+        let (x, y) = (x0 + (x1 - x0) * k + (vr(w) - 0.5) * 0.3, y0 + (y1 - y0) * k + (vr(w) - 0.5) * 0.3);
+        burst(w, x, y, 0.7, 2, Fly { rgb, speed: 0.4, up: 0.3, grav: 0., life: 0.22, size: 0.11, glow: 5., spread: 0.1 });
+    }
+    flash_light(w, x1, y1, rgb, 26.);
+}
+/// What smoulders and drips on its own: trails behind shots, drops from pools, marks on foes, new loot.
+fn ambient(w: &mut World, dt: f32) {
+    for k in 0..w.g.nshots as usize {
+        let s = w.g.shots[k];
+        if vr(w) < dt * 20. { burst(w, s.x, s.y, 0.6, 1, Fly { rgb: if s.el == NONE { 0xb264ff } else { el_color(s.el) }, speed: 0.3, up: 0.2, grav: 0., life: 0.25, size: 0.07, ..FLY }); }
+    }
+    for k in 0..w.g.npools as usize {
+        let p = w.g.pools[k];
+        if vr(w) < dt * 30. {
+            let (a, d) = (vr(w) * 6.283, vr(w) * p.r);
+            burst(w, p.x + a.cos() * d, p.y + a.sin() * d, 2.5, 1, Fly { rgb: el_color(p.el), speed: 0.1, up: -3., grav: 6., life: 0.5, size: 0.06, ..FLY });
+        }
+    }
+    if w.screen == PLAY {
+        let (hx, hy) = (w.g.hero.x, w.g.hero.y);
+        for k in 0..w.g.nmobs as usize {
+            let m = w.g.mobs[k];
+            if m.dead != 0 || !seen(&w.g, m.x, m.y) || ((m.x - hx) as f64).hypot((m.y - hy) as f64) >= (SIGHT + 2.) as f64 || vr(w) >= dt * 3. { continue; }
+            let st = m.st;
+            let c = if st.burn > 0. { 0xff8a2a } else if st.poison > 0. { 0x9be07a } else if st.chill > 0. { 0x9fe8ff } else if st.wet > 0. { 0x4aa8ff } else if st.oil > 0. { 0xd9a92c } else { 0 };
+            if c != 0 { burst(w, m.x, m.y, 0.5, 2, Fly { rgb: c, speed: 0.5, up: 1.6, grav: 0.5, life: 0.7, size: 0.06, ..FLY }); }
+        }
+    }
+    for k in 0..w.g.ndrops as usize {
+        let d = w.g.drops[k];
+        if d.id > w.drop_seen {
+            w.drop_seen = d.id;
+            if d.item.is() { burst(w, d.x, d.y, 0.3, 10, Fly { speed: 1.4, up: 3., ..fly(RARITY[d.item.rarity as usize].1) }); }
+        }
+    }
+}
+fn lunge_mob(w: &mut World, id: u32) {
+    let i = w.lunges.iter().position(|f| f.0 == id || f.1 <= 0.).unwrap_or(0);
+    w.lunges[i] = (id, 1.);
 }
 fn ring(w: &mut World, x: f32, y: f32, r: f32, rgb: u32, life: f32, from: f32, disc: bool) {
     let i = w.rings.iter().position(|q| q.t <= 0.).unwrap_or(0);
     w.rings[i] = Ring { x, y, r, from, t: life.max(0.05), life: life.max(0.05), rgb, disc: disc as u32 };
-}
-fn arc(w: &mut World, x0: f32, y0: f32, x1: f32, y1: f32, rgb: u32, sky: bool) {
-    let i = w.arcs.iter().position(|q| q.t <= 0.).unwrap_or(0);
-    let seed = (vr(w) * 1e6) as u32 | 1;
-    w.arcs[i] = Arc { x0, y0, x1, y1, t: 0.18, sky: sky as u32, rgb, seed };
 }
 fn float(w: &mut World, x: f32, y: f32, s: &str, rgb: u32, small: bool) {
     let i = w.floats.iter().position(|f| f.t <= 0.).unwrap_or(0);
@@ -499,18 +608,18 @@ fn flash_mob(w: &mut World, id: u32) {
 fn fx_step(w: &mut World, dt: f32) {
     for s in w.sparks.iter_mut().filter(|s| s.t > 0.) {
         s.t -= dt;
-        s.x += s.vx * dt; s.y += s.vy * dt; s.z += s.vz * dt;
         s.vz -= s.grav * dt;
-        if s.z < 0.02 { s.z = 0.02; s.vz = -s.vz * 0.3; s.vx *= 0.6; s.vy *= 0.6; }
+        s.x += s.vx * dt; s.y += s.vy * dt; s.z += s.vz * dt;
     }
     for r in w.rings.iter_mut() { r.t -= dt; }
-    for a in w.arcs.iter_mut() { a.t -= dt; }
     for f in w.floats.iter_mut() { f.t -= dt; }
     for d in w.dying.iter_mut() { d.t -= dt; }
     for f in w.hit_flash.iter_mut() { f.1 -= dt; }
+    for f in w.lunges.iter_mut() { f.1 -= dt * 4.; }
+    w.fl[3] = (w.fl[3] - dt * 160.).max(0.);
     for t in w.toasts.iter_mut() { t.t -= dt; }
     w.banner.t -= dt;
-    w.shake = (w.shake - dt).max(0.);
-    w.lunge = (w.lunge - dt * 6.).max(0.);
-    w.flash = (w.flash - dt * 1.6).max(0.);
+    w.shake = (w.shake - dt * 1.6).max(0.);
+    w.lunge = (w.lunge - dt * 5.).max(0.);
+    w.flash = (w.flash - dt * 1.4).max(0.);
 }
