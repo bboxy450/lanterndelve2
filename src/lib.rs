@@ -10,7 +10,12 @@
 //! The whole game is WORLD, one block of plain numbers: the host rewinds it, keeps it, and swaps new code
 //! under it. Change a rule and save: the running game takes it. Change WORLD's shape and it starts over.
 
+pub mod bot;
 pub mod data;
+pub mod sim;
+pub mod zone;
+#[cfg(target_arch = "wasm32")]
+mod cam;
 #[cfg(target_arch = "wasm32")]
 mod game;
 #[cfg(target_arch = "wasm32")]

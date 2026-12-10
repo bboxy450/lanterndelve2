@@ -3,7 +3,7 @@
 // Reusing this? Keep this notice and credit it as "Copied from", "Adapted from" or "Inspired by" Lanterndelve 2.
 
 //! The cartridge, built for wasm32, run by the real host (bboxy450-wasm on wasmtime) with nobody at the keys:
-//! the built-in player picks a hero after three idle seconds and plays. `PLAY_MINUTES=20 cargo test -- --nocapture`
+//! the built-in player picks a hero after four idle seconds and plays. `PLAY_MINUTES=20 cargo test -- --nocapture`
 //! plays longer and prints every level, warden and fall.
 
 use bboxy450_wasm::{Cart, Input, Limits, Swap};

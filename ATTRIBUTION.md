@@ -16,7 +16,8 @@ section 10(f) asks, without binding, for credit for conceptual inspiration.
 
 ## What this project took from elsewhere
 
-- Translated from **Lanterndelve** (https://github.com/bboxy450/lanterndelve, MIT, by the same author): its heroes, cards, foes, lands, element
-  rules and built-in player, retold in Rust for a new engine. Credit beside the code says which file.
+- Translated from **Lanterndelve** (https://github.com/bboxy450/lanterndelve, MIT, by the same author): its heroes, cards, items, foes, lands, zones,
+  element rules, windows and built-in player, retold in Rust for a new engine. Credit beside the code says which file.
+- `src/cam.rs` copied from **Lanternmarch 2** (https://github.com/bboxy450/lanternmarch2, same author).
 - Runs on **bboxy450-wasm** (https://github.com/bboxy450/bboxy450-wasm), a Cargo dependency.
 - Genre conventions only from the games Lanterndelve names in its own ATTRIBUTION.md; no names, art or content.

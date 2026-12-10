@@ -1,106 +1,98 @@
 // Lanterndelve 2 — https://github.com/bboxy450/lanterndelve2
 // Origin and credit policy: https://github.com/bboxy450/lanterndelve2/blob/main/ATTRIBUTION.md
 // Reusing this? Keep this notice and credit it as "Copied from", "Adapted from" or "Inspired by" Lanterndelve 2.
-// Translated from Lanterndelve (https://github.com/bboxy450/lanterndelve), src/sim.js: auto-cast, ring melee,
-// element reactions and hordes, retold as a bboxy450-wasm cartridge.
+// Translated from Lanterndelve's src/main.js and the event half of src/view.js (https://github.com/bboxy450/lanterndelve):
+// the loop, the keys and the pointer, the windows, and the sparks the rules' events leave behind.
 
-//! The rules: one frame of play, striking, reactions, skills, cards and the built-in player.
+//! The cartridge: WORLD is the whole game (the rules' `Game` plus what is on screen), one block of plain numbers the
+//! host can rewind, keep and swap new code under. `frame` moves it on: input, the rules, then the picture.
 
+use crate::bot::bot_think;
+use crate::cam::Cam;
 use crate::data::*;
+use crate::sim::*;
 use crate::view;
+use crate::zone::*;
 use bboxy450_wasm::guest::*;
 
-pub const MAX_FOES: usize = 240;
-pub const MAX_SHOTS: usize = 160;
-pub const MAX_ZONES: usize = 12;
-pub const MAX_ORBS: usize = 200;
-pub const MAX_FX: usize = 96;
-pub const MAX_SENTRIES: usize = 4;
+/// Bumped whenever WORLD changes shape in a way its size would not show: an old world is then started over.
+pub const TAG: u32 = 0x1d2_0003;
+pub const TITLE: u8 = 0;
+pub const PLAY: u8 = 1;
+// The windows. Only one is open at a time; the game waits while it is.
+pub const M_NONE: u8 = 0;
+pub const M_PICK: u8 = 1;
+pub const M_OFFER: u8 = 2;
+pub const M_PACK: u8 = 3;
+pub const M_SHOP: u8 = 4;
+pub const M_SKILLS: u8 = 5;
+pub const M_GATE: u8 = 6;
+pub const M_DEAD: u8 = 7;
+pub const M_CODEX: u8 = 8;
+pub const M_KING: u8 = 9;
+// What happens once the screen has gone dark.
+const P_NONE: u8 = 0;
+const P_START: u8 = 1;
+const P_RECALL: u8 = 2;
+const P_TRAVEL: u8 = 3;
+const P_RESPAWN: u8 = 4;
+const P_TITLE: u8 = 5;
 
-/// The screens: choosing a hero, playing, choosing a card, fallen.
-pub const TITLE: u32 = 0;
-pub const PLAY: u32 = 1;
-pub const CARDS: u32 = 2;
-pub const FALLEN: u32 = 3;
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct Foe { pub x: f32, pub z: f32, pub hp: f32, pub max: f32, pub kind: u32, pub alive: u32, pub hit: f32, pub atk: f32, pub marks: [f32; MARKS], pub burn: f32, pub poison: f32, pub power: f32, pub move_t: f32, pub tick: f32 }
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct Shot { pub x: f32, pub z: f32, pub vx: f32, pub vz: f32, pub t: f32, pub dmg: f32, pub el: u8, pub mark: u8, pub foe: u8, pub pierce: u8, pub amt: f32, pub splash: f32, pub alive: u32, pub last: i32 }
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct Zone { pub x: f32, pub z: f32, pub r: f32, pub t: f32, pub tick: f32, pub dmg: f32, pub el: u32, pub mark: u32, pub amt: f32 }
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct Orb { pub x: f32, pub z: f32, pub xp: f32, pub alive: u32 }
-
-/// Something seen for a moment: a ring, a flash, a line.
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct Fx { pub x: f32, pub z: f32, pub x2: f32, pub z2: f32, pub r: f32, pub t: f32, pub max: f32, pub rgb: u32, pub kind: u32 }
-pub const RING: u32 = 1;
-pub const LINE: u32 = 2;
-pub const DISC: u32 = 3;
-/// A warden winding up: a red ring that hurts when it closes.
-pub const WIND: u32 = 4;
+pub const MAX_SPARKS: usize = 220;
+pub const MAX_RINGS: usize = 32;
+pub const MAX_ARCS: usize = 24;
+pub const MAX_FLOATS: usize = 40;
+pub const MAX_DYING: usize = 24;
+pub const MAX_FLASH: usize = 24;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
-pub struct Sentry { pub x: f32, pub z: f32, pub t: f32, pub cd: f32 }
-
+pub struct Spark { pub x: f32, pub y: f32, pub z: f32, pub vx: f32, pub vy: f32, pub vz: f32, pub t: f32, pub life: f32, pub size: f32, pub grav: f32, pub rgb: u32 }
+/// A ring on the ground, growing from `from` of its radius to all of it.
 #[repr(C)]
 #[derive(Clone, Copy)]
-pub struct Card { pub kind: u32, pub idx: u32 }
-pub const SKILL_CARD: u32 = 0;
-pub const PERK_CARD: u32 = 1;
+pub struct Ring { pub x: f32, pub y: f32, pub r: f32, pub from: f32, pub t: f32, pub life: f32, pub rgb: u32, pub disc: u32 }
+/// Lightning from one point to another.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Arc { pub x0: f32, pub y0: f32, pub x1: f32, pub y1: f32, pub t: f32, pub sky: u32, pub rgb: u32, pub seed: u32 }
+/// A word or a number rising from where it happened.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Float { pub x: f32, pub y: f32, pub t: f32, pub rgb: u32, pub small: u8, pub len: u8, pub text: [u8; 14] }
+/// A line of text for a while: a toast, or the banner.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Line { pub t: f32, pub rgb: u32, pub len: u8, pub text: [u8; 95] }
+impl Line {
+    pub fn text(&self) -> &str { core::str::from_utf8(&self.text[..self.len as usize]).unwrap_or("") }
+    fn new(s: &str, rgb: u32, t: f32) -> Line { let mut l = Line { t, rgb, len: 0, text: [0; 95] }; let b = s.as_bytes(); let n = b.len().min(95); l.text[..n].copy_from_slice(&b[..n]); l.len = n as u8; l }
+}
+/// A foe falling: it sinks and is gone.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Dying { pub x: f32, pub y: f32, pub r: f32, pub face: f32, pub t: f32, pub key: u8, pub champ: u8, pub _p: [u8; 2] }
 
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct World {
-    pub seed: u32,
-    pub screen: u32,
-    pub bot: u32,
-    pub idle: f32,
-    pub t: f32,
-    pub land_t: f32,
-    pub land: u32,
-    pub hero: u32,
-    pub x: f32,
-    pub z: f32,
-    pub fx_dir: f32,
-    pub fz_dir: f32,
-    pub life: f32,
-    pub max_life: f32,
-    pub level: u32,
-    pub xp: f32,
-    pub kills: u32,
-    pub hurt: f32,
-    pub swing: f32,
-    pub spawn: f32,
-    pub wave: u32,
-    pub warden: i32,
-    pub ranks: [u32; 4],
-    pub cds: [f32; 4],
-    pub perks: [u32; 10],
-    pub ward: f32,
-    pub cloud: f32,
-    pub cloud_tick: f32,
-    pub venom: f32,
-    pub haste: f32,
-    pub cards: [Card; 3],
-    pub pending: u32,
-    pub banner: f32,
-    pub foes: [Foe; MAX_FOES],
-    pub shots: [Shot; MAX_SHOTS],
-    pub zones: [Zone; MAX_ZONES],
-    pub orbs: [Orb; MAX_ORBS],
-    pub fx: [Fx; MAX_FX],
-    pub sentries: [Sentry; MAX_SENTRIES],
+    pub tag: u32,
+    pub screen: u8, pub modal: u8, pub bot: u8, pub pending: u8, pub pend_arg: u8, pub held_obj: u8, pub ui_hover: u8, pub was_down: u8,
+    pub keys: [u8; 32],
+    pub vis: u32, pub bot_at: u32, pub last_hit: u32, pub seed: u32,
+    pub time: f64,
+    pub acc: f32, pub idle: f32, pub fade: f32, pub fade_to: f32,
+    pub view_h: f32, pub cam: [f32; 2], pub shake: f32, pub lunge: f32, pub flash: f32, pub move_at: f32,
+    pub banner: Line,
+    pub toasts: [Line; 4],
+    pub floats: [Float; MAX_FLOATS],
+    pub sparks: [Spark; MAX_SPARKS],
+    pub rings: [Ring; MAX_RINGS],
+    pub arcs: [Arc; MAX_ARCS],
+    pub dying: [Dying; MAX_DYING],
+    /// Foes struck a moment ago: (id, seconds of white left).
+    pub hit_flash: [(u32, f32); MAX_FLASH],
+    pub g: Game,
 }
 
 static mut WORLD: World = unsafe { core::mem::zeroed() };
@@ -108,723 +100,417 @@ bboxy450_wasm::state!(WORLD);
 
 #[unsafe(link_section = "bboxy")]
 #[used]
-static META: [u8; 47] = *br#"{"title": "Lanterndelve 2", "w": 960, "h": 600}"#;
+static META: [u8; 45] = *br#"{"title": "Lanterndelve", "w": 960, "h": 600}"#;
 
 pub fn world() -> &'static mut World { unsafe { &mut *core::ptr::addr_of_mut!(WORLD) } }
 
-pub fn rand(w: &mut World) -> f32 {
-    w.seed ^= w.seed << 13;
-    w.seed ^= w.seed >> 17;
-    w.seed ^= w.seed << 5;
-    (w.seed & 0xffffff) as f32 / 16777216.
+/// A visual random number: the sparks never touch the rules' dice.
+pub fn vr(w: &mut World) -> f32 {
+    w.vis ^= w.vis << 13;
+    w.vis ^= w.vis >> 17;
+    w.vis ^= w.vis << 5;
+    (w.vis & 0xffffff) as f32 / 16777216.
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn init() {
     let w = world();
-    let seed = if w.seed == 0 { 0x9e3779b9 } else { w.seed };
-    *w = unsafe { core::mem::zeroed() };
-    w.seed = seed;
+    unsafe { core::ptr::write_bytes(w as *mut World, 0, 1) };
+    w.tag = TAG;
+    w.vis = 0x9e3779b9;
+    w.view_h = 9.5;
+    w.fade = 0.;
+    w.fade_to = 1.;
+    title_scene(w, 0x5eed);
+}
+/// The title screen looks down on a land with its fog lifted.
+fn title_scene(w: &mut World, seed: u32) {
     w.screen = TITLE;
+    w.modal = M_NONE;
+    w.bot = 0;
+    new_game_in(&mut w.g, seed, EMBER);
+    enter_zone(&mut w.g, VALE, None);
+    w.g.zone.seen = [1; MT];
+    w.g.hero.x = -50.;
+    w.g.nev = 0;
+    w.cam = [w.g.zone.w as f32 / 2., w.g.zone.h as f32 / 2.];
+    w.sparks = unsafe { core::mem::zeroed() };
+}
+fn start(w: &mut World, cls: u8, bot: bool) {
+    w.pending = P_START;
+    w.pend_arg = cls;
+    w.bot = bot as u8;
+    w.fade_to = 0.;
+    w.modal = M_NONE;
+}
+fn fade_then(w: &mut World, p: u8, arg: u8) { w.pending = p; w.pend_arg = arg; w.fade_to = 0.; }
+fn on_dark(w: &mut World) {
+    let g = &mut w.g;
+    match w.pending {
+        P_START => {
+            let seed = (w.time * 1000.) as u32 ^ w.vis ^ w.seed.wrapping_mul(2654435761);
+            w.seed = seed;
+            new_game_in(g, seed, w.pend_arg as usize);
+            w.screen = PLAY;
+            w.cam = [g.hero.x, g.hero.y];
+            w.sparks = unsafe { core::mem::zeroed() };
+            log(&format!("begin {} seed {seed}", HEROES[w.pend_arg as usize].key));
+        }
+        P_RECALL => { recall(g); }
+        P_TRAVEL => travel(g, w.pend_arg),
+        P_RESPAWN => { let lost = respawn(g); if lost > 0 { toast(w, &format!("Lost {lost} gold."), 0xff8a70); } }
+        P_TITLE => title_scene(w, w.vis),
+        _ => {}
+    }
+    w.pending = P_NONE;
+    w.fade_to = 1.;
+    w.cam = [w.g.hero.x, w.g.hero.y];
+    react(w);
 }
 
-/// Start a run with hero `h`.
-pub fn begin(w: &mut World, h: u32, bot: bool) {
-    let seed = w.seed;
-    *w = unsafe { core::mem::zeroed() };
-    w.seed = seed;
-    w.hero = h;
-    w.bot = bot as u32;
-    w.screen = PLAY;
-    w.level = 1;
-    w.ranks[0] = 1;
-    w.max_life = HEROES[h as usize].life;
-    w.life = w.max_life;
-    w.warden = -1;
-    w.fz_dir = 1.;
-    w.banner = 3.;
-    log(&format!("begin {}", HEROES[h as usize].name));
+pub fn toast(w: &mut World, s: &str, rgb: u32) {
+    w.toasts.copy_within(1.., 0);
+    w.toasts[3] = Line::new(s, rgb, 2.7);
+}
+fn banner(w: &mut World, s: &str, rgb: u32) { w.banner = Line::new(s, rgb, 1.15); }
+
+/// Keys, as the host numbers them.
+pub const K_ENTER: u32 = 13;
+pub const K_ESC: u32 = 27;
+pub const K_LEFT: u32 = 256;
+pub const K_RIGHT: u32 = 257;
+pub const K_UP: u32 = 258;
+pub const K_DOWN: u32 = 259;
+pub const K_SHIFT: u32 = 260;
+/// The keys watched for a press (down this frame, up the last).
+const WATCH: [u32; 24] = [b'q' as u32, b'i' as u32, b'c' as u32, b'k' as u32, b't' as u32, b'h' as u32, b'=' as u32, b'-' as u32, b'b' as u32, b'l' as u32,
+    b'1' as u32, b'2' as u32, b'3' as u32, K_ESC, K_ENTER, b'n' as u32, b'+' as u32, b'p' as u32, b'4' as u32, b'r' as u32, b'w' as u32, b'a' as u32, b's' as u32, b'd' as u32];
+pub fn pressed(w: &World, code: u32) -> bool { WATCH.iter().position(|&c| c == code).is_some_and(|i| w.keys[i] == 2) }
+
+/// What the windows and the bar ask for, from view.rs.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Act {
+    NewGame, Pick(u8), Back, Close, Choose(usize), Equip(usize), Unequip(usize), Drop(usize), Sell(usize), Buy, Gamble,
+    Gate(u8), GateBack, Rise, Open(u8), Drink, Recall, ToggleBot,
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn frame(dt: f32) {
     let w = world();
+    if w.tag != TAG { init(); }
     let i = input();
     let dt = dt.clamp(0., 0.05);
-    let touched = i.tap != 0 || any_key();
-    match w.screen {
-        TITLE => {
-            w.idle += dt;
-            let pick = (0..4).find(|&k| key(b'1' as u32 + k)).or_else(|| if i.tap != 0 { view::hero_at(&i) } else { None });
-            if let Some(h) = pick { begin(w, h, false); } else if w.idle > 3. { let h = (rand(w) * 4.) as u32 % 4; begin(w, h, true); }
-        }
-        PLAY => {
-            if w.bot != 0 && touched { init(); } else { step(w, dt, &i); }
-        }
-        CARDS => {
-            if w.bot != 0 && touched && !(1..=3).any(|k| key(b'0' as u32 + k)) { init(); } else {
-                w.idle += dt;
-                let pick = (0..3).find(|&k| key(b'1' as u32 + k)).or_else(|| if i.tap != 0 { view::card_at(&i) } else { None });
-                let pick = pick.or_else(|| if w.bot != 0 && w.idle > 0.6 { Some(bot_card(w)) } else { None });
-                if let Some(k) = pick { take(w, k as usize); }
-            }
-        }
-        _ => {
-            w.idle += dt;
-            if (w.bot == 0 && touched && w.idle > 1.) || (w.bot != 0 && w.idle > 4.) { init(); }
-        }
-    }
-    view::draw(w, &i);
-}
+    w.time += dt as f64;
+    for (n, &c) in WATCH.iter().enumerate() { let now = key(c); w.keys[n] = if now { if w.keys[n] == 0 { 2 } else { 1 } } else { 0 }; }
+    let tapped = i.tap != 0;
+    w.ui_hover = view::over() as u8;
+    if tapped || WATCH.iter().any(|&c| key(c)) || [K_LEFT, K_RIGHT, K_UP, K_DOWN].iter().any(|&c| key(c)) { w.idle = 0.; } else { w.idle += dt; }
+    // the fade: the screen goes dark, something happens, it comes back
+    if w.fade != w.fade_to { let d = w.fade_to - w.fade; w.fade += d.signum() * d.abs().min(dt * 3.4); }
+    if w.fade <= 0.001 && w.pending != P_NONE { on_dark(w); }
 
-fn any_key() -> bool {
-    [key::SPACE, key::ENTER, key::LEFT, key::RIGHT, key::UP, key::DOWN].iter().any(|&k| key(k)) || b"wasd".iter().any(|&c| key(c as u32))
-}
-
-// --- the hero's numbers --------------------------------------------------------------------------------------
-fn perk(w: &World, p: usize) -> f32 { w.perks[p] as f32 }
-pub fn power(w: &World) -> f32 {
-    POWER * HEROES[w.hero as usize].dmg * (1. + 0.08 * (w.level - 1) as f32) * (1. + 0.12 * perk(w, EDGE))
-}
-fn area(w: &World) -> f32 { 1. + 0.15 * perk(w, REACH) }
-fn cd_mult(w: &World) -> f32 { (1. - 0.07 * perk(w, FOCUS)).max(0.4) }
-fn guard(w: &World) -> f32 {
-    let mut g = 1. - 0.06 * perk(w, GUARD);
-    if w.hero == 2 && w.ranks[1] > 0 { g *= 1. - (0.1 + 0.02 * (w.ranks[1] - 1) as f32); }
-    if w.ward > 0. { g *= 0.4; }
-    g.max(0.15)
-}
-fn speed(w: &World) -> f32 { 5.0 * (1. + 0.08 * perk(w, STRIDE)) * if w.haste > 0. { 1.4 } else { 1. } }
-fn rank_mult(r: u32) -> f32 { 1. + 0.15 * (r.max(1) - 1) as f32 }
-
-// --- one frame of play ---------------------------------------------------------------------------------------
-fn step(w: &mut World, dt: f32, i: &bboxy450_wasm::RawInput) {
-    w.t += dt;
-    w.land_t += dt;
-    w.banner = (w.banner - dt).max(0.);
-    w.hurt = (w.hurt - dt).max(0.);
-    for t in [&mut w.ward, &mut w.cloud, &mut w.venom, &mut w.haste] { *t = (*t - dt).max(0.); }
-
-    // Where to go: keys, the pointer, or the bot.
-    let (mut dx, mut dz) = (0f32, 0f32);
-    if w.bot != 0 {
-        (dx, dz) = bot_move(w);
+    if w.screen == TITLE {
+        let t = w.time as f32 * 0.06;
+        w.cam = [w.g.zone.w as f32 / 2. + (t).cos() * 10., w.g.zone.h as f32 / 2. + (t * 1.3).sin() * 10.];
+        if w.idle > 4. && w.modal == M_NONE && w.pending == P_NONE { let cls = (vr(w) * 4.) as u8 % 4; start(w, cls, true); } // nobody at the keys: the lantern carries itself
+    } else if w.modal == M_NONE && w.pending == P_NONE {
+        play(w, &i, dt);
     } else {
-        if key(b'a' as u32) || key(key::LEFT) { dx -= 1.; }
-        if key(b'd' as u32) || key(key::RIGHT) { dx += 1.; }
-        if key(b'w' as u32) || key(key::UP) { dz -= 1.; }
-        if key(b's' as u32) || key(key::DOWN) { dz += 1.; }
-        if i.down != 0 && dx == 0. && dz == 0. {
-            let (px, pz) = (i.x - i.w / 2., (i.y - i.h * 0.55) * 1.5);
-            if px.hypot(pz) > 12. { dx = px; dz = pz; }
+        w.g.hero.has_dir = 0;
+    }
+    if w.screen == PLAY { keys(w); }
+    else if w.modal == M_NONE && w.pending == P_NONE && (pressed(w, K_ENTER) || pressed(w, b'n' as u32)) { act(w, Act::NewGame); }
+    else if w.modal == M_PICK {
+        if pressed(w, K_ESC) { act(w, Act::Back); }
+        for n in 0..4u8 { if pressed(w, b'1' as u32 + n as u32) { act(w, Act::Pick(n)); } }
+    }
+    fx_step(w, dt);
+    if w.modal == M_OFFER { if w.g.hero.noffers == 0 { w.modal = M_NONE; } else { offer(&mut w.g); } } // its cards are drawn the first time it is looked at
+    let acts = view::draw(w, &i);
+    for a in acts { act(w, a); }
+    w.was_down = (i.down != 0) as u8;
+}
+
+/// The camera the picture is drawn with: corner-on, the hero in the middle.
+pub fn cam(w: &World) -> Cam {
+    let fov = 20f32;
+    let dist = w.view_h / (2. * (fov.to_radians() / 2.).tan());
+    Cam { target: [w.cam[0], 0., w.cam[1]], yaw: core::f32::consts::FRAC_PI_4, pitch: 0.66, dist, fov }
+}
+
+fn play(w: &mut World, i: &bboxy450_wasm::RawInput, dt: f32) {
+    // the land is seen from a corner: up the screen is north-west on the ground
+    let held = |c: &[u32]| c.iter().any(|&k| key(k));
+    let sx = held(&[b'd' as u32, K_RIGHT]) as i32 - held(&[b'a' as u32, K_LEFT]) as i32;
+    let sy = held(&[b's' as u32, K_DOWN]) as i32 - held(&[b'w' as u32, K_UP]) as i32;
+    if (sx != 0 || sy != 0) && w.bot != 0 { w.bot = 0; toast(w, "You take the lantern.", 0xffd98a); }
+    if w.bot == 0 {
+        let h = &mut w.g.hero;
+        if sx != 0 || sy != 0 { h.has_dir = 1; h.dir = [(sx + sy) as f32, (sy - sx) as f32]; } else { h.has_dir = 0; }
+        if w.ui_hover == 0 {
+            if i.tap != 0 { w.move_at = 0.; press(w, i); }
+            else if i.down != 0 { w.move_at -= dt; if w.move_at <= 0. { w.move_at = 0.09; if w.held_obj == 0 { press(w, i); } } } // holding the button: keep walking after the pointer
         }
     }
-    let len = dx.hypot(dz);
-    if len > 0. {
-        let v = speed(w) * dt / len;
-        w.x += dx * v;
-        w.z += dz * v;
-        w.fx_dir = dx / len;
-        w.fz_dir = dz / len;
+    let step_t = 1. / 60.;
+    w.acc = (w.acc + dt).min(0.25);
+    while w.acc >= step_t {
+        w.acc -= step_t;
+        if w.bot != 0 { w.bot_at += 1; if w.bot_at % 8 == 0 { bot_think(&mut w.g); } }
+        step(&mut w.g, step_t);
+        reveal(&mut w.g);
+        if w.g.ev().iter().any(|e| e.t == E_ZONE) { break; }
     }
-    w.life = (w.life + perk(w, MEND) * dt).min(w.max_life);
-
-    spawn(w, dt);
-    foes(w, dt);
-    shots(w, dt);
-    zones(w, dt);
-    plain_attack(w, dt);
-    cast(w, dt);
-    sentries(w, dt);
-    orbs(w, dt);
-    for f in w.fx.iter_mut().filter(|f| f.t > 0.) { f.t -= dt; }
-
-    if w.life <= 0. {
-        w.life = 0.;
-        w.screen = FALLEN;
-        w.idle = 0.;
-        log(&format!("fallen level {} t {} kills {} land {}", w.level, w.t as u32, w.kills, w.land));
-    } else if w.pending > 0 {
-        deal(w);
+    react(w);
+    if w.bot == 0 && w.modal == M_NONE && w.g.hero.noffers > 0 && w.g.hero.dead == 0 { w.modal = M_OFFER; } // the built-in player chooses for itself
+    let (hx, hy) = (w.g.hero.x, w.g.hero.y);
+    let k = (dt * 8.).min(1.);
+    w.cam = [w.cam[0] + (hx - w.cam[0]) * k, w.cam[1] + (hy - w.cam[1]) * k];
+}
+/// The fog lifts as the lantern passes.
+pub const SIGHT: f32 = 9.5;
+fn reveal(g: &mut Game) {
+    let (hx, hy) = (g.hero.x, g.hero.y);
+    let z = &mut g.zone;
+    for y in (hy - SIGHT).floor().max(0.) as i32..=((hy + SIGHT).ceil() as i32).min(z.h() - 1) {
+        for x in (hx - SIGHT).floor().max(0.) as i32..=((hx + SIGHT).ceil() as i32).min(z.w() - 1) {
+            if ((x as f32 + 0.5 - hx) as f64).hypot((y as f32 + 0.5 - hy) as f64) <= SIGHT as f64 { let i = z.idx(x, y); z.seen[i] = 1; }
+        }
+    }
+}
+/// What the pointer is on: a foe, a thing, or just the ground.
+pub fn under(w: &World, px: f32, py: f32, sw: f32, sh: f32) -> (Option<usize>, Option<usize>, Option<(f32, f32)>) {
+    let c = cam(w);
+    let g = &w.g;
+    let ground = c.ground(px, py, sw, sh);
+    let mut mob = None;
+    if g.zone.safe == 0 {
+        let mut bd = 30f32;
+        for (i, m) in g.mobs[..g.nmobs as usize].iter().enumerate() {
+            if m.dead != 0 || !seen(g, m.x, m.y) { continue; }
+            let (sx, sy) = c.project([m.x, 0.45 * m.r / 0.3, m.y], sw, sh);
+            let d = ((sx - px) as f64).hypot((sy - py) as f64) as f32;
+            if d < bd.min(18. + 30. * m.r) { bd = d; mob = Some(i); }
+        }
+    }
+    let mut obj = None;
+    if mob.is_none() {
+        let mut bd = 34f32;
+        for o in g.zone.objects() {
+            if g.zone.seen[g.zone.idx(o.x as i32, o.y as i32)] == 0 || (o.kind == O_CHEST && o.used != 0) { continue; }
+            let (x, y) = (o.x as f32 + 0.5, o.y as f32 + if o.big() { 0. } else { 0.5 });
+            let (sx, sy) = c.project([x, 0.5, y], sw, sh);
+            let d = ((sx - px) as f64).hypot((sy - py) as f64) as f32;
+            let r = if o.big() { 70. } else { 34. };
+            if d < r && d < bd { bd = d; obj = Some(o.id as usize); }
+        }
+    }
+    (mob, obj, ground)
+}
+pub fn seen(g: &Game, x: f32, y: f32) -> bool { let (tx, ty) = (x.floor() as i32, y.floor() as i32); g.zone.inside(tx, ty) && g.zone.seen[g.zone.idx(tx, ty)] != 0 }
+/// The left button: use this, or go there. Fighting needs no button.
+fn press(w: &mut World, i: &bboxy450_wasm::RawInput) {
+    let (_, obj, ground) = under(w, i.x, i.y, i.w, i.h);
+    if let Some(o) = obj { order(&mut w.g, O_USE, 0., 0., o as u32); w.held_obj = 1; }
+    else if let Some((x, y)) = ground { order(&mut w.g, O_MOVE, x, y, 0); w.held_obj = 0; }
+}
+fn keys(w: &mut World) {
+    let open = w.modal != M_NONE;
+    if open {
+        if pressed(w, K_ESC) && !matches!(w.modal, M_OFFER | M_DEAD) { w.modal = M_NONE; }
+        if w.modal == M_OFFER { for n in 0..3 { if pressed(w, b'1' as u32 + n as u32) { act(w, Act::Choose(n)); } } }
+        if w.modal == M_DEAD && (pressed(w, K_ENTER) || pressed(w, K_ESC)) { act(w, Act::Rise); }
+        if w.modal == M_KING && (pressed(w, K_ENTER) || pressed(w, K_ESC)) { w.modal = M_NONE; }
+        if matches!(w.modal, M_PACK | M_SHOP) && (pressed(w, b'i' as u32) || pressed(w, b'c' as u32)) { w.modal = M_NONE; }
+        if w.modal == M_SKILLS && pressed(w, b'k' as u32) { w.modal = M_NONE; }
+        if w.modal == M_CODEX && pressed(w, b'l' as u32) { w.modal = M_NONE; }
+        return;
+    }
+    if w.pending != P_NONE { return; }
+    if pressed(w, b'q' as u32) { act(w, Act::Drink); }
+    if pressed(w, b'i' as u32) || pressed(w, b'c' as u32) { w.modal = M_PACK; }
+    if pressed(w, b'k' as u32) { w.modal = M_SKILLS; }
+    if pressed(w, b'l' as u32) { w.modal = M_CODEX; }
+    if pressed(w, b't' as u32) || pressed(w, b'h' as u32) { act(w, Act::Recall); }
+    if pressed(w, b'=' as u32) || pressed(w, b'+' as u32) { w.view_h = (w.view_h * 0.85).clamp(7., 20.); }
+    if pressed(w, b'-' as u32) { w.view_h = (w.view_h * 1.18).clamp(7., 20.); }
+    if pressed(w, b'b' as u32) { act(w, Act::ToggleBot); }
+}
+fn act(w: &mut World, a: Act) {
+    let g = &mut w.g;
+    match a {
+        Act::NewGame => w.modal = M_PICK,
+        Act::Pick(cls) => start(w, cls, false),
+        Act::Back | Act::Close => w.modal = M_NONE,
+        Act::Choose(n) => { if choose(g, n) { log("chose"); } if g.hero.noffers == 0 { w.modal = M_NONE; } }
+        Act::Equip(i) => { equip(g, i); }
+        Act::Unequip(k) => { if !unequip(g, k) { toast(w, "Your pack is full.", 0xffd98a); } }
+        Act::Drop(i) => { drop_item(g, i); }
+        Act::Sell(i) => { let n = sell(g, i); if n > 0 { toast(w, &format!("Sold for {n} gold."), 0xf2c14a); } }
+        Act::Buy => { buy_potion(g); }
+        Act::Gamble => { if let Some(it) = gamble(g) { let s = it.name().to_string(); toast(w, &s, RARITY[it.rarity as usize].1); } }
+        Act::Gate(k) => { w.modal = M_NONE; fade_then(w, P_TRAVEL, k); }
+        Act::GateBack => { w.modal = M_NONE; fade_then(w, P_RECALL, 0); }
+        Act::Rise => { w.modal = M_NONE; fade_then(w, P_RESPAWN, 0); }
+        Act::Open(m) => if w.screen == PLAY && w.pending == P_NONE { w.modal = m },
+        Act::Drink => { drink(g); }
+        Act::Recall => {
+            if g.hero.dead != 0 { return; }
+            if g.zone.safe != 0 && g.has_back == 0 { toast(w, "The lantern knows no place to go back to.", 0xffd98a); } else { fade_then(w, P_RECALL, 0); }
+        }
+        Act::ToggleBot => { w.bot ^= 1; toast(w, if w.bot != 0 { "The lantern carries itself." } else { "You take the lantern." }, 0xffd98a); }
     }
 }
 
-fn spawn(w: &mut World, dt: f32) {
-    let land = &LANDS[w.land as usize % LANDS.len()];
-    if w.warden < 0 && w.land_t > WARDEN_AFTER {
-        let a = rand(w) * core::f32::consts::TAU;
-        let (x, z) = (w.x + a.cos() * 12., w.z + a.sin() * 12.);
-        w.warden = add_foe(w, land.warden, x, z, 1. + 0.25 * land.level).map_or(-2, |k| k as i32);
-        w.banner = 3.;
-        log(&format!("warden {} t {}", FOES[land.warden].name, w.t as u32));
-    }
-    w.spawn -= dt;
-    if w.spawn > 0. { return; }
-    w.wave += 1;
-    let alive = w.foes.iter().filter(|f| f.alive != 0).count();
-    w.spawn = (2.4 - w.land_t * 0.006).max(1.0);
-    if alive > 60 { return; }
-    let n = 2 + (w.land_t / 30.) as usize;
-    let lvl = land.level + (w.wave / 8) as f32;
-    let a0 = rand(w) * core::f32::consts::TAU;
+/// What the rules reported this frame that a window, a word or a spark should answer.
+fn react(w: &mut World) {
+    let n = w.g.nev as usize;
+    let mut floats = 0;
     for k in 0..n {
-        let a = a0 + (k as f32 / n as f32) * 1.6 + rand(w) * 0.3;
-        let r = 14. + rand(w) * 3.;
-        let kind = land.foes[(rand(w) * land.foes.len() as f32) as usize % land.foes.len()];
-        add_foe(w, kind, w.x + a.cos() * r, w.z + a.sin() * r, 1. + 0.12 * (lvl - 1.));
-    }
-}
-
-fn add_foe(w: &mut World, kind: usize, x: f32, z: f32, power: f32) -> Option<usize> {
-    let k = w.foes.iter().position(|f| f.alive == 0)?;
-    let hp = FOES[kind].hp * power * if FOES[kind].ai == Ai::Warden { 2.2 } else { 1. };
-    w.foes[k] = Foe { x, z, hp, max: hp, kind: kind as u32, alive: 1, hit: 0., atk: 1., marks: [0.; MARKS], burn: 0., poison: 0., power, move_t: 0., tick: 0.5 };
-    Some(k)
-}
-
-fn foes(w: &mut World, dt: f32) {
-    let (hx, hz) = (w.x, w.z);
-    for k in 0..MAX_FOES {
-        if w.foes[k].alive == 0 { continue; }
-        let kind = &FOES[w.foes[k].kind as usize];
-        // Marks run down; Burn and Poison bite every half second.
-        {
-            let f = &mut w.foes[k];
-            f.hit = (f.hit - dt).max(0.);
-            for m in f.marks.iter_mut() { *m = (*m - dt).max(0.); }
-            f.tick -= dt;
-        }
-        if w.foes[k].tick <= 0. {
-            w.foes[k].tick = 0.5;
-            let dot = if w.foes[k].marks[BURN] > 0. { w.foes[k].burn * 0.5 } else { 0. } + if w.foes[k].marks[POISON] > 0. { w.foes[k].poison * 0.5 } else { 0. };
-            if dot > 0. { hurt(w, k, dot); }
-            if w.foes[k].alive == 0 { continue; }
-        }
-        let f = &mut w.foes[k];
-        if f.marks[FROZEN] > 0. { continue; }
-        let (dx, dz) = (hx - f.x, hz - f.z);
-        let d = dx.hypot(dz).max(0.01);
-        let mut spd = kind.spd * if f.marks[CHILL] > 0. { 0.55 } else { 1. };
-        let reach = 0.55 + kind.size * 0.5;
-        f.atk -= dt;
-        f.move_t += dt;
-        let mut fire_shot = false;
-        let mut bite = false;
-        match kind.ai {
-            Ai::Ranged => {
-                if d > 7. { f.x += dx / d * spd * dt; f.z += dz / d * spd * dt; } else if d < 5. { f.x -= dx / d * spd * 0.6 * dt; f.z -= dz / d * spd * 0.6 * dt; }
-                if d < 9. && f.atk <= 0. { f.atk = 2.2; fire_shot = true; }
+        let e = w.g.ev[k];
+        let near = ((e.x - w.g.hero.x) as f64).hypot((e.y - w.g.hero.y) as f64) < (SIGHT + 4.) as f64;
+        let bot = w.bot != 0;
+        match e.t {
+            E_ZONE => { let l = &LANDS[e.kind as usize]; banner(w, l.name, LOOKS[LAND_LOOK[e.kind as usize]].mote); w.cam = [w.g.hero.x, w.g.hero.y]; w.sparks = unsafe { core::mem::zeroed() }; w.rings = unsafe { core::mem::zeroed() }; w.arcs = unsafe { core::mem::zeroed() }; w.dying = unsafe { core::mem::zeroed() }; log(&format!("zone {} level {}", l.key, w.g.hero.level)); }
+            E_GATE => if !bot { w.modal = M_GATE },
+            E_SHOP => if !bot { w.modal = M_SHOP },
+            E_REST => toast(w, "You rest by the hearth. Your life is whole.", 0x9be07a),
+            E_DEAD => { log(&format!("fell at level {}", w.g.hero.level)); if !bot { w.modal = M_DEAD; } }
+            E_HIT => {
+                w.last_hit = e.id;
+                if !near { continue; }
+                flash_mob(w, e.id);
+                let burn = matches!(e.kind, K_BURN | K_BLAST | FIRE);
+                let tint = if e.kind < 7 { Some(el_color(e.kind)) } else if e.kind == K_POISON { Some(0x9be07a) } else if e.kind == K_STEAM { Some(0xe0e4f0) } else { None };
+                if floats < 10 && (e.n > 1 || e.kind != K_BURN) {
+                    floats += 1;
+                    let s = if e.a != 0 { format!("{}!", e.n) } else { format!("{}", e.n) };
+                    let jx = (vr(w) - 0.5) * 0.5;
+                    float(w, e.x + jx, e.y, &s, if burn { 0xffb040 } else { tint.unwrap_or(0xffffff) }, e.a == 0);
+                }
+                let c = if burn { 0xff8a2a } else { tint.unwrap_or(0xffd9a0) };
+                burst(w, e.x, e.y, 0.5, (4. + e.n as f32 / 3.).min(14.) as usize, c, 2.6, 2.4, 0.5);
             }
-            _ => {
-                if kind.ai == Ai::Charge && d < 6. { spd *= 1.8; }
-                if d > reach { f.x += dx / d * spd * dt; f.z += dz / d * spd * dt; } else if f.atk <= 0. { f.atk = 1.; bite = true; }
+            E_HURT => {
+                float(w, e.x, e.y, &format!("{}", e.n), 0xff5a4a, false);
+                w.flash = (0.12 + e.n as f32 / w.g.hero.d.life).min(0.4);
+                w.shake = 0.18;
+                burst(w, e.x, e.y, 0.6, 10, 0xff4a3a, 3., 2.5, 0.5);
             }
-        }
-        let weak = if f.marks[WEAK] > 0. { 0.75 } else { 1. };
-        let dmg = kind.dmg * f.power * weak;
-        let (fx, fz) = (f.x, f.z);
-        if bite { hero_hurt(w, dmg); }
-        if fire_shot { foe_shot(w, fx, fz, (dx / d, dz / d), dmg, kind.el); }
-        if kind.ai == Ai::Warden && w.foes[k].move_t > 5. {
-            w.foes[k].move_t = 0.;
-            if rand(w) < 0.5 {
-                fx_add(w, Fx { x: fx, z: fz, x2: 0., z2: 0., r: 3.8, t: 1.2, max: 1.2, rgb: 0xff3030, kind: WIND });
-            } else {
-                for n in 0..7 {
-                    let a = dz.atan2(dx) + (n as f32 - 3.) * 0.22;
-                    foe_shot(w, fx, fz, (a.cos(), a.sin()), dmg * 0.8, kind.el);
+            E_DIE => {
+                if !near { continue; }
+                if let Some(slot) = w.dying.iter().position(|d| d.t <= 0.) {
+                    let m = w.g.mobs[..w.g.nmobs as usize].iter().find(|m| m.id == e.id).copied();
+                    if let Some(m) = m { w.dying[slot] = Dying { x: m.x, y: m.y, r: m.r, face: m.face, t: 0.6, key: m.key, champ: m.champ, _p: [0; 2] }; }
+                }
+                let boss = e.a != 0;
+                burst(w, e.x, e.y, 0.5, if boss { 90 } else { 26 }, 0xd8d0ff, if boss { 6. } else { 3.4 }, 3.6, 0.8);
+                if boss { w.shake = 0.6; log(&format!("warden {} falls", FOES[e.kind as usize].key)); }
+            }
+            E_REACT => {
+                if !near { continue; }
+                let (label, col, sp) = REACT[e.kind as usize];
+                float(w, e.x, e.y + 0.1, label, col, true);
+                if sp > 0 { burst(w, e.x, e.y, 0.6, sp as usize, col, if e.kind == R_EXPLODE { 6. } else { 3.4 }, 4., 0.8); }
+                if e.kind == R_EXPLODE { ring(w, e.x, e.y, 2.5, 0xffb040, 0.3, 0., false); w.shake = 0.4; }
+            }
+            E_ARC => { if near { arc(w, e.x, e.y, e.x1, e.y1, if e.a == 1 { 0xffd060 } else { 0xc9a0ff }, e.a == 2); } }
+            E_CAST => {
+                let c = el_color(e.kind);
+                let (hx, hy) = (w.g.hero.x, w.g.hero.y);
+                w.lunge = 1.;
+                match e.a {
+                    NOVA => { ring(w, hx, hy, e.r, c, 0.32, 0., false); w.shake = 0.2; }
+                    BURST => ring(w, e.x, e.y, e.r, c, 0.3, 0., false),
+                    CONE => for _ in 0..26 {
+                        let a = e.x1 + (vr(w) - 0.5) * 1.6;
+                        let d = 0.6 + vr(w) * (e.r - 0.6);
+                        burst(w, hx + a.cos() * d, hy + a.sin() * d, 0.5, 2, c, 1.4, 2.2, 0.5);
+                    },
+                    DASH | BUFF => burst(w, hx, hy, 0.6, 22, c, 2.4, 3., 0.6),
+                    _ => {}
                 }
             }
-        }
-    }
-    // A warden's ring closes: whoever is inside when it does is hurt.
-    for n in 0..MAX_FX {
-        let f = w.fx[n];
-        if f.kind == WIND && f.t > 0. && f.t <= dt + 1e-4 {
-            if (w.x - f.x).hypot(w.z - f.z) < f.r { hero_hurt(w, 22. * (1. + 0.25 * LANDS[w.land as usize % 7].level)); }
-            fx_add(w, Fx { x: f.x, z: f.z, x2: 0., z2: 0., r: f.r, t: 0.3, max: 0.3, rgb: 0xff6040, kind: DISC });
-        }
-    }
-    // Foes do not stand inside each other.
-    for a in 0..MAX_FOES {
-        if w.foes[a].alive == 0 { continue; }
-        for b in a + 1..MAX_FOES {
-            if w.foes[b].alive == 0 { continue; }
-            let (dx, dz) = (w.foes[b].x - w.foes[a].x, w.foes[b].z - w.foes[a].z);
-            let min = (FOES[w.foes[a].kind as usize].size + FOES[w.foes[b].kind as usize].size) * 0.5;
-            let d2 = dx * dx + dz * dz;
-            if d2 < min * min && d2 > 1e-6 {
-                let d = d2.sqrt();
-                let push = (min - d) / d * 0.5;
-                w.foes[a].x -= dx * push; w.foes[a].z -= dz * push;
-                w.foes[b].x += dx * push; w.foes[b].z += dz * push;
+            E_SPLASH => if near { ring(w, e.x, e.y, e.r, el_color(e.kind), 0.28, 0., false) },
+            E_NOVA => if near { ring(w, e.x, e.y, e.r, 0xff5a4a, 0.3, 0., false); w.shake = 0.35; },
+            E_WIND => if near && e.r > 0. { ring(w, e.x, e.y, e.r, 0xff3a2a, e.x1, 1., true) },
+            E_SWING => { w.lunge = 1.; if e.r > 0. { let (hx, hy) = (w.g.hero.x, w.g.hero.y); ring(w, hx, hy, e.r, el_color(e.kind), 0.16, 0.5, true); } }
+            E_HEX => float(w, e.x, e.y + 0.2, "Weakened", 0x9ad0ff, true),
+            E_PICK => {
+                if e.n > 0 { float(w, e.x, e.y, &format!("+{}", e.n), 0xf2c14a, true); }
+                if e.b != 0 { if let Some(it) = w.g.hero.inv().last() { let s = it.name().to_string(); toast(w, &s, RARITY[it.rarity as usize].1); } }
             }
+            E_DRINK => { let (hx, hy) = (w.g.hero.x, w.g.hero.y); burst(w, hx, hy, 0.6, 16, 0xff5a4a, 1.4, 3., 0.8); }
+            E_LEVEL => {
+                banner(w, &format!("Level {}", e.n), 0xc08aff);
+                let (hx, hy) = (w.g.hero.x, w.g.hero.y);
+                burst(w, hx, hy, 0.6, 60, 0xc08aff, 3., 5., 1.);
+                log(&format!("level {}", e.n));
+            }
+            E_FULL => toast(w, "Your pack is full.", 0xffd98a),
+            E_NOWAY => toast(w, "There is no way there on foot.", 0xffd98a),
+            E_SPENT => toast(w, "Nothing more here.", 0x9a93a8),
+            E_SEALED => toast(w, &format!("The way is sealed while {} lives.", FOES[e.kind as usize].name), 0xff8a70),
+            E_BOSS => { banner(w, FOES[e.kind as usize].name, 0xff8a70); log(&format!("warden {} wakes", FOES[e.kind as usize].key)); }
+            E_SIGIL => {
+                banner(w, if e.a != 0 { "The Gloom lifts" } else { "The way opens" }, 0x7de08a);
+                if e.a != 0 && !bot { w.modal = M_KING; }
+            }
+            E_DEEPER => { toast(w, &format!("Depth {}: the Gloom is older here.", e.n + 1), 0xc08aff); log(&format!("deeper {}", e.n)); }
+            E_SHRINE => { let s = SHRINES[e.kind as usize]; toast(w, &format!("{}: {}", s.0, s.2), s.1); }
+            _ => {}
         }
     }
+    w.g.nev = 0;
 }
 
-fn foe_shot(w: &mut World, x: f32, z: f32, dir: (f32, f32), dmg: f32, el: u8) {
-    if let Some(s) = w.shots.iter_mut().find(|s| s.alive == 0) {
-        *s = Shot { x, z, vx: dir.0 * 7., vz: dir.1 * 7., t: 2.5, dmg, el, mark: NO_MARK, foe: 1, pierce: 0, amt: 0., splash: 0., alive: 1, last: -1 };
+// --- sparks, rings, lightning and words ------------------------------------------------------------------
+pub fn burst(w: &mut World, x: f32, y: f32, h: f32, n: usize, rgb: u32, speed: f32, up: f32, life: f32) {
+    for _ in 0..n {
+        let Some(i) = w.sparks.iter().position(|s| s.t <= 0.) else { return };
+        let a = vr(w) * 6.283;
+        let s = speed * (0.3 + vr(w) * 0.7);
+        let (vz, l, sz) = (up * (0.4 + vr(w) * 0.8), life * (0.6 + vr(w) * 0.6), 0.05 + vr(w) * 0.06);
+        w.sparks[i] = Spark { x, y, z: h, vx: a.cos() * s, vy: a.sin() * s, vz, t: l, life: l, size: sz, grav: 6., rgb };
     }
 }
-
-fn hero_hurt(w: &mut World, dmg: f32) {
-    w.life -= dmg * guard(w);
-    w.hurt = 0.2;
+fn ring(w: &mut World, x: f32, y: f32, r: f32, rgb: u32, life: f32, from: f32, disc: bool) {
+    let i = w.rings.iter().position(|q| q.t <= 0.).unwrap_or(0);
+    w.rings[i] = Ring { x, y, r, from, t: life.max(0.05), life: life.max(0.05), rgb, disc: disc as u32 };
 }
-
-fn shots(w: &mut World, dt: f32) {
-    for n in 0..MAX_SHOTS {
-        if w.shots[n].alive == 0 { continue; }
-        let s = &mut w.shots[n];
-        s.x += s.vx * dt;
-        s.z += s.vz * dt;
+fn arc(w: &mut World, x0: f32, y0: f32, x1: f32, y1: f32, rgb: u32, sky: bool) {
+    let i = w.arcs.iter().position(|q| q.t <= 0.).unwrap_or(0);
+    let seed = (vr(w) * 1e6) as u32 | 1;
+    w.arcs[i] = Arc { x0, y0, x1, y1, t: 0.18, sky: sky as u32, rgb, seed };
+}
+fn float(w: &mut World, x: f32, y: f32, s: &str, rgb: u32, small: bool) {
+    let i = w.floats.iter().position(|f| f.t <= 0.).unwrap_or(0);
+    let mut f = Float { x, y, t: 1., rgb, small: small as u8, len: 0, text: [0; 14] };
+    let b = s.as_bytes();
+    let n = b.len().min(14);
+    f.text[..n].copy_from_slice(&b[..n]);
+    f.len = n as u8;
+    w.floats[i] = f;
+}
+fn flash_mob(w: &mut World, id: u32) {
+    let i = w.hit_flash.iter().position(|f| f.0 == id || f.1 <= 0.).unwrap_or(0);
+    w.hit_flash[i] = (id, 0.09);
+}
+fn fx_step(w: &mut World, dt: f32) {
+    for s in w.sparks.iter_mut().filter(|s| s.t > 0.) {
         s.t -= dt;
-        if s.t <= 0. { s.alive = 0; continue; }
-        let s = w.shots[n];
-        if s.foe != 0 {
-            if (s.x - w.x).hypot(s.z - w.z) < 0.6 { hero_hurt(w, s.dmg); w.shots[n].alive = 0; }
-            continue;
-        }
-        let hit = (0..MAX_FOES).find(|&k| {
-            let f = &w.foes[k];
-            f.alive != 0 && k as i32 != s.last && (f.x - s.x).hypot(f.z - s.z) < 0.45 + FOES[f.kind as usize].size * 0.5
-        });
-        let Some(k) = hit else { continue };
-        strike(w, k, s.dmg, s.el, (s.mark, s.amt));
-        if s.splash > 0. {
-            for j in 0..MAX_FOES {
-                if j != k && w.foes[j].alive != 0 && (w.foes[j].x - s.x).hypot(w.foes[j].z - s.z) < s.splash { strike(w, j, s.dmg * 0.5, s.el, (s.mark, s.amt)); }
-            }
-            fx_add(w, Fx { x: s.x, z: s.z, x2: 0., z2: 0., r: s.splash, t: 0.25, max: 0.25, rgb: EL_COLOR[s.el as usize % 7], kind: RING });
-        }
-        let s = &mut w.shots[n];
-        if s.pierce > 0 { s.pierce -= 1; s.last = k as i32; } else { s.alive = 0; }
+        s.x += s.vx * dt; s.y += s.vy * dt; s.z += s.vz * dt;
+        s.vz -= s.grav * dt;
+        if s.z < 0.02 { s.z = 0.02; s.vz = -s.vz * 0.3; s.vx *= 0.6; s.vy *= 0.6; }
     }
-}
-
-fn zones(w: &mut World, dt: f32) {
-    for n in 0..MAX_ZONES {
-        if w.zones[n].t <= 0. { continue; }
-        w.zones[n].t -= dt;
-        w.zones[n].tick -= dt;
-        if w.zones[n].tick > 0. { continue; }
-        w.zones[n].tick = 0.5;
-        let z = w.zones[n];
-        for k in 0..MAX_FOES {
-            if w.foes[k].alive != 0 && (w.foes[k].x - z.x).hypot(w.foes[k].z - z.z) < z.r { strike(w, k, z.dmg, z.el as u8, (z.mark as u8, z.amt)); }
-        }
-    }
-}
-
-// --- striking: elements, reactions, death ---------------------------------------------------------------------
-/// The hero's blow `dmg` of element `el` lands on foe `k`, leaving `mark`.
-pub fn strike(w: &mut World, k: usize, dmg: f32, el: u8, mark: (u8, f32)) {
-    if w.foes[k].alive == 0 { return; }
-    let kind = &FOES[w.foes[k].kind as usize];
-    let (fx, fz) = (w.foes[k].x, w.foes[k].z);
-    let mut d = dmg;
-    if el != NONE {
-        if kind.weak == el { d *= 1.5; }
-        if kind.resist == el { d *= 0.5; }
-    }
-    d *= 1. - kind.armor;
-    if rand(w) < 0.06 * perk(w, LUCK) { d *= 2.; }
-    let m = w.foes[k].marks;
-    // Shatter: the next blow on a Frozen foe deals double.
-    if m[FROZEN] > 0. && el != FIRE {
-        d *= 2.;
-        w.foes[k].marks[FROZEN] = 0.;
-        fx_add(w, Fx { x: fx, z: fz, x2: 0., z2: 0., r: 1.2, t: 0.3, max: 0.3, rgb: 0xffffff, kind: RING });
-    }
-    match el {
-        FIRE | STORM if m[OILED] > 0. => {
-            // Explosion: everything near is caught in the blast; Oiled neighbours go up next frame.
-            w.foes[k].marks[OILED] = 0.;
-            let r = 2.6 * area(w);
-            let blast = power(w) * 1.6;
-            fx_add(w, Fx { x: fx, z: fz, x2: 0., z2: 0., r, t: 0.35, max: 0.35, rgb: 0xffa040, kind: DISC });
-            for j in 0..MAX_FOES {
-                if j != k && w.foes[j].alive != 0 && (w.foes[j].x - fx).hypot(w.foes[j].z - fz) < r { hurt(w, j, blast); w.foes[j].marks[BURN] = w.foes[j].marks[BURN].max(2.); w.foes[j].burn = w.foes[j].burn.max(power(w) * 0.3); }
-            }
-            d += blast;
-        }
-        _ => {}
-    }
-    match el {
-        STORM if m[WET] > 0. => {
-            // Conduct: double, and it arcs to the foes around.
-            d *= 2.;
-            for j in 0..MAX_FOES {
-                if j != k && w.foes[j].alive != 0 && (w.foes[j].x - fx).hypot(w.foes[j].z - fz) < 3. {
-                    let (jx, jz) = (w.foes[j].x, w.foes[j].z);
-                    hurt(w, j, d * 0.5);
-                    fx_add(w, Fx { x: fx, z: fz, x2: jx, z2: jz, r: 0., t: 0.2, max: 0.2, rgb: 0xc9a0ff, kind: LINE });
-                }
-            }
-        }
-        FROST if m[WET] > 0. => { w.foes[k].marks[WET] = 0.; w.foes[k].marks[FROZEN] = 2.2; }
-        WATER if m[CHILL] > 0. => { w.foes[k].marks[CHILL] = 0.; w.foes[k].marks[FROZEN] = 2.2; }
-        FIRE if m[WET] > 0. => {
-            // Steam weakens every foe near.
-            w.foes[k].marks[WET] = 0.;
-            for j in 0..MAX_FOES {
-                if w.foes[j].alive != 0 && (w.foes[j].x - fx).hypot(w.foes[j].z - fz) < 2.5 { w.foes[j].marks[WEAK] = 4.; }
-            }
-            fx_add(w, Fx { x: fx, z: fz, x2: 0., z2: 0., r: 2.5, t: 0.4, max: 0.4, rgb: 0xe0e8f0, kind: RING });
-        }
-        WATER if m[BURN] > 0. => { d += w.foes[k].burn * m[BURN]; w.foes[k].marks[BURN] = 0.; }
-        _ => {}
-    }
-    if el == FROST { w.foes[k].marks[BURN] = 0.; }
-    if el == FIRE { w.foes[k].marks[CHILL] = 0.; w.foes[k].marks[FROZEN] = 0.; }
-    let (mk, amt) = mark;
-    if mk != NO_MARK && w.foes[k].alive != 0 {
-        let mk = mk as usize;
-        w.foes[k].marks[mk] = w.foes[k].marks[mk].max(amt);
-        if mk == BURN { w.foes[k].burn = w.foes[k].burn.max(power(w) * 0.25); }
-        if mk == POISON { w.foes[k].poison = w.foes[k].poison.max(power(w) * 0.3); }
-    }
-    if w.venom > 0. { w.foes[k].marks[POISON] = 4.; w.foes[k].poison = w.foes[k].poison.max(power(w) * 0.35); }
-    hurt(w, k, d);
-}
-
-/// Damage with no element: it only takes life away.
-pub fn hurt(w: &mut World, k: usize, dmg: f32) {
-    let f = &mut w.foes[k];
-    if f.alive == 0 { return; }
-    f.hp -= dmg;
-    f.hit = 0.12;
-    if f.hp > 0. { return; }
-    f.alive = 0;
-    w.kills += 1;
-    let kind = &FOES[f.kind as usize];
-    let (x, z) = (f.x, f.z);
-    let xp = 5. * kind.tier as f32 * f.power;
-    if let Some(o) = w.orbs.iter_mut().find(|o| o.alive == 0) { *o = Orb { x, z, xp, alive: 1 }; }
-    if k as i32 == w.warden {
-        // The warden falls: a card, life, and the way on to the next land.
-        log(&format!("warden down land {} t {}", w.land, w.t as u32));
-        w.land += 1;
-        w.land_t = 0.;
-        w.warden = -1;
-        w.wave = 0;
-        w.life = w.max_life;
-        w.pending += 1;
-        w.banner = 3.;
-        for f in w.foes.iter_mut() { f.alive = 0; }
-    }
-}
-
-fn fx_add(w: &mut World, f: Fx) {
-    let n = w.fx.iter().position(|f| f.t <= 0.).unwrap_or((w.t * 60.) as usize % MAX_FX);
-    w.fx[n] = f;
-}
-
-// --- the hero fights by itself -----------------------------------------------------------------------------
-fn nearest(w: &World, x: f32, z: f32, range: f32) -> Option<usize> {
-    (0..MAX_FOES).filter(|&k| w.foes[k].alive != 0).map(|k| (k, (w.foes[k].x - x).hypot(w.foes[k].z - z))).filter(|&(_, d)| d < range).min_by(|a, b| a.1.total_cmp(&b.1)).map(|(k, _)| k)
-}
-fn count_near(w: &World, x: f32, z: f32, r: f32) -> usize {
-    w.foes.iter().filter(|f| f.alive != 0 && (f.x - x).hypot(f.z - z) < r).count()
-}
-/// The foe within `range` with the most others around it.
-fn thickest(w: &World, range: f32, r: f32) -> Option<usize> {
-    (0..MAX_FOES).filter(|&k| w.foes[k].alive != 0 && (w.foes[k].x - w.x).hypot(w.foes[k].z - w.z) < range).max_by_key(|&k| count_near(w, w.foes[k].x, w.foes[k].z, r))
-}
-
-fn plain_attack(w: &mut World, dt: f32) {
-    let h = &HEROES[w.hero as usize];
-    w.swing -= dt;
-    if w.swing > 0. { return; }
-    let p = power(w);
-    if h.shot {
-        let Some(k) = nearest(w, w.x, w.z, h.range) else { return };
-        let (dx, dz) = (w.foes[k].x - w.x, w.foes[k].z - w.z);
-        let d = dx.hypot(dz).max(0.01);
-        shoot(w, (dx / d, dz / d), 13., p, h.el, h.mark, 0, 0.);
-    } else {
-        if nearest(w, w.x, w.z, h.range).is_none() { return; }
-        fx_add(w, Fx { x: w.x, z: w.z, x2: 0., z2: 0., r: h.range, t: 0.15, max: 0.15, rgb: h.trim, kind: RING });
-        for k in 0..MAX_FOES {
-            if w.foes[k].alive != 0 && (w.foes[k].x - w.x).hypot(w.foes[k].z - w.z) < h.range + FOES[w.foes[k].kind as usize].size * 0.4 { strike(w, k, p, h.el, h.mark); }
-        }
-    }
-    w.swing = 1. / (h.aps * (1. + 0.1 * perk(w, HASTE)));
-}
-
-#[allow(clippy::too_many_arguments)]
-fn shoot(w: &mut World, dir: (f32, f32), speed: f32, dmg: f32, el: u8, mark: (u8, f32), pierce: u32, splash: f32) {
-    let (x, z) = (w.x, w.z);
-    if let Some(s) = w.shots.iter_mut().find(|s| s.alive == 0) {
-        *s = Shot { x, z, vx: dir.0 * speed, vz: dir.1 * speed, t: 1.2, dmg, el, mark: mark.0, foe: 0, pierce: pierce as u8, amt: mark.1, splash, alive: 1, last: -1 };
-    }
-}
-
-fn cast(w: &mut World, dt: f32) {
-    let h = w.hero as usize;
-    for n in 0..4 {
-        if w.ranks[n] == 0 { continue; }
-        w.cds[n] -= dt;
-        if w.cds[n] > 0. { continue; }
-        let sk = &SKILLS[h][n];
-        let dmg = power(w) * sk.dmg * rank_mult(w.ranks[n]);
-        let a = area(w);
-        let cast = match sk.kind {
-            Kind::Bolt { n: count, speed, spread, pierce, splash } => match nearest(w, w.x, w.z, 9.) {
-                Some(k) => {
-                    let base = (w.foes[k].z - w.z).atan2(w.foes[k].x - w.x);
-                    let count = count + w.perks[VOLLEY];
-                    for j in 0..count {
-                        let off = (j as f32 - (count - 1) as f32 / 2.) * spread.max(0.12);
-                        shoot(w, ((base + off).cos(), (base + off).sin()), speed, dmg, sk.el, sk.mark, pierce, splash * a);
-                    }
-                    true
-                }
-                None => false,
-            },
-            Kind::Burst { r, range, zone } => match thickest(w, range, r * a) {
-                Some(k) => {
-                    let (x, z) = (w.foes[k].x, w.foes[k].z);
-                    for j in 0..MAX_FOES {
-                        if w.foes[j].alive != 0 && (w.foes[j].x - x).hypot(w.foes[j].z - z) < r * a { strike(w, j, dmg, sk.el, sk.mark); }
-                    }
-                    fx_add(w, Fx { x, z, x2: 0., z2: 0., r: r * a, t: 0.4, max: 0.4, rgb: EL_COLOR[sk.el as usize], kind: DISC });
-                    if zone > 0. {
-                        if let Some(zn) = w.zones.iter_mut().find(|z| z.t <= 0.) {
-                            *zn = Zone { x, z, r: r * a, t: zone, tick: 0.5, dmg: dmg * 1.5, el: sk.el as u32, mark: sk.mark.0 as u32, amt: sk.mark.1 };
-                        }
-                    }
-                    true
-                }
-                None => false,
-            },
-            Kind::Nova { r, hits, freeze } => {
-                if count_near(w, w.x, w.z, r * a) >= 2 || (w.warden >= 0 && count_near(w, w.x, w.z, r * a) >= 1) {
-                    for _ in 0..hits {
-                        for j in 0..MAX_FOES {
-                            if w.foes[j].alive != 0 && (w.foes[j].x - w.x).hypot(w.foes[j].z - w.z) < r * a {
-                                strike(w, j, dmg, sk.el, sk.mark);
-                                if freeze > 0. && w.foes[j].alive != 0 { w.foes[j].marks[FROZEN] = freeze; }
-                            }
-                        }
-                    }
-                    fx_add(w, Fx { x: w.x, z: w.z, x2: 0., z2: 0., r: r * a, t: 0.45, max: 0.45, rgb: EL_COLOR[sk.el as usize], kind: RING });
-                    true
-                } else { false }
-            }
-            Kind::Cone { r, arc } => match nearest(w, w.x, w.z, r * a) {
-                Some(k) => {
-                    let face = (w.foes[k].z - w.z).atan2(w.foes[k].x - w.x);
-                    for j in 0..MAX_FOES {
-                        let f = &w.foes[j];
-                        if f.alive == 0 { continue; }
-                        let (dx, dz) = (f.x - w.x, f.z - w.z);
-                        let off = ((dz.atan2(dx) - face + core::f32::consts::PI).rem_euclid(core::f32::consts::TAU) - core::f32::consts::PI).abs();
-                        if dx.hypot(dz) < r * a && off < arc { strike(w, j, dmg, sk.el, sk.mark); }
-                    }
-                    for s in 1..=6 {
-                        let d = r * a * s as f32 / 6.;
-                        for e in [-arc * 0.8, 0., arc * 0.8] {
-                            let (x, z) = (w.x + (face + e).cos() * d, w.z + (face + e).sin() * d);
-                            fx_add(w, Fx { x, z, x2: 0., z2: 0., r: 0.5, t: 0.3, max: 0.3, rgb: EL_COLOR[sk.el as usize], kind: DISC });
-                        }
-                    }
-                    true
-                }
-                None => false,
-            },
-            Kind::Chain { hops, fall, range } => match nearest(w, w.x, w.z, range) {
-                Some(first) => {
-                    let (mut x, mut z, mut d, mut k) = (w.x, w.z, dmg, first);
-                    let mut seen = [usize::MAX; 12];
-                    for hop in 0..hops as usize {
-                        let (kx, kz) = (w.foes[k].x, w.foes[k].z);
-                        fx_add(w, Fx { x, z, x2: kx, z2: kz, r: 0., t: 0.25, max: 0.25, rgb: 0xd8c0ff, kind: LINE });
-                        strike(w, k, d, sk.el, sk.mark);
-                        seen[hop] = k;
-                        (x, z, d) = (kx, kz, d * fall);
-                        let next = (0..MAX_FOES).filter(|j| w.foes[*j].alive != 0 && !seen.contains(j)).map(|j| (j, (w.foes[j].x - x).hypot(w.foes[j].z - z))).filter(|&(_, dd)| dd < 4.).min_by(|a, b| a.1.total_cmp(&b.1));
-                        match next { Some((j, _)) => k = j, None => break }
-                    }
-                    true
-                }
-                None => false,
-            },
-            Kind::Dash { range, haste } => {
-                if count_near(w, w.x, w.z, 4.) > 0 {
-                    let (sx, sz) = (w.x, w.z);
-                    let (ex, ez) = (w.x + w.fx_dir * range, w.z + w.fz_dir * range);
-                    for j in 0..MAX_FOES {
-                        let f = &w.foes[j];
-                        if f.alive == 0 { continue; }
-                        // Distance from the foe to the line it was cut along.
-                        let (vx, vz) = (ex - sx, ez - sz);
-                        let t = (((f.x - sx) * vx + (f.z - sz) * vz) / (vx * vx + vz * vz)).clamp(0., 1.);
-                        if (sx + vx * t - f.x).hypot(sz + vz * t - f.z) < 1.3 { strike(w, j, dmg, sk.el, sk.mark); }
-                    }
-                    fx_add(w, Fx { x: sx, z: sz, x2: ex, z2: ez, r: 0., t: 0.3, max: 0.3, rgb: 0x9be07a, kind: LINE });
-                    (w.x, w.z, w.haste) = (ex, ez, haste);
-                    true
-                } else { false }
-            }
-            Kind::Sentry { dur, .. } => {
-                if count_near(w, w.x, w.z, 9.) > 0 {
-                    let (x, z) = (w.x, w.z);
-                    let n = w.sentries.iter().position(|s| s.t <= 0.).unwrap_or(0);
-                    w.sentries[n] = Sentry { x, z, t: dur, cd: 0. };
-                    true
-                } else { false }
-            }
-            Kind::Ward { dur } => if count_near(w, w.x, w.z, 3.) > 0 { w.ward = dur; true } else { false },
-            Kind::Cloud { dur, .. } => if count_near(w, w.x, w.z, 6.5) > 0 { w.cloud = dur; true } else { false },
-            Kind::Venom { dur } => if count_near(w, w.x, w.z, 4.) > 0 { w.venom = dur; true } else { false },
-        };
-        if cast { w.cds[n] = sk.cd * cd_mult(w); }
-    }
-    // Thunderhead strikes on its own beat.
-    if w.cloud > 0. {
-        w.cloud_tick -= dt;
-        if w.cloud_tick <= 0. {
-            w.cloud_tick = 0.6;
-            if let Some(k) = nearest(w, w.x, w.z, 6.5) {
-                let (x, z) = (w.foes[k].x, w.foes[k].z);
-                let dmg = power(w) * SKILLS[1][3].dmg * rank_mult(w.ranks[3]);
-                fx_add(w, Fx { x, z: z, x2: x, z2: z, r: 0., t: 0.2, max: 0.2, rgb: 0xe0d0ff, kind: LINE });
-                strike(w, k, dmg, STORM, (NO_MARK, 0.));
-            }
-        }
-    }
-}
-
-fn sentries(w: &mut World, dt: f32) {
-    let sk = &SKILLS[0][2];
-    let Kind::Sentry { rate, range, .. } = sk.kind else { return };
-    for n in 0..MAX_SENTRIES {
-        if w.sentries[n].t <= 0. { continue; }
-        w.sentries[n].t -= dt;
-        w.sentries[n].cd -= dt;
-        if w.sentries[n].cd > 0. { continue; }
-        let (sx, sz) = (w.sentries[n].x, w.sentries[n].z);
-        if let Some(k) = nearest(w, sx, sz, range) {
-            w.sentries[n].cd = rate;
-            let (dx, dz) = (w.foes[k].x - sx, w.foes[k].z - sz);
-            let d = dx.hypot(dz).max(0.01);
-            let dmg = power(w) * sk.dmg * rank_mult(w.ranks[2]);
-            if let Some(s) = w.shots.iter_mut().find(|s| s.alive == 0) {
-                *s = Shot { x: sx, z: sz, vx: dx / d * 12., vz: dz / d * 12., t: 1., dmg, el: FIRE, mark: sk.mark.0, foe: 0, pierce: 0, amt: sk.mark.1, splash: 0., alive: 1, last: -1 };
-            }
-        }
-    }
-}
-
-fn orbs(w: &mut World, dt: f32) {
-    let reach = 3.5;
-    for n in 0..MAX_ORBS {
-        let o = &mut w.orbs[n];
-        if o.alive == 0 { continue; }
-        let (dx, dz) = (w.x - o.x, w.z - o.z);
-        let d = dx.hypot(dz);
-        if d < 0.5 {
-            o.alive = 0;
-            w.xp += o.xp;
-            while w.xp >= xp_to_next(w.level) {
-                w.xp -= xp_to_next(w.level);
-                w.level += 1;
-                w.max_life += HEROES[w.hero as usize].grow;
-                w.life += HEROES[w.hero as usize].grow;
-                w.pending += 1;
-                log(&format!("level {} t {} kills {}", w.level, w.t as u32, w.kills));
-            }
-        } else if d < reach {
-            o.x += dx / d * 9. * dt;
-            o.z += dz / d * 9. * dt;
-        }
-    }
-}
-
-// --- three cards a level ------------------------------------------------------------------------------------
-fn deal(w: &mut World) {
-    let mut pool: [Card; 16] = [Card { kind: 0, idx: 0 }; 16];
-    let mut n = 0;
-    let h = w.hero as usize;
-    let mut due = None;
-    for s in 0..4 {
-        let sk = &SKILLS[h][s];
-        if w.ranks[s] == 0 && w.level >= sk.at { pool[n] = Card { kind: SKILL_CARD, idx: s as u32 }; due = Some(n); n += 1; }
-        else if w.ranks[s] > 0 && w.ranks[s] < MAX_RANK { pool[n] = Card { kind: SKILL_CARD, idx: s as u32 }; n += 1; }
-    }
-    for p in 0..PERKS.len() {
-        if w.perks[p] < PERKS[p].max && n < pool.len() { pool[n] = Card { kind: PERK_CARD, idx: p as u32 }; n += 1; }
-    }
-    // A skill that is due is always among the three.
-    let mut pick = [usize::MAX; 3];
-    if let Some(d) = due { pick[0] = d; }
-    for slot in 0..3 {
-        if pick[slot] != usize::MAX { continue; }
-        for _ in 0..32 {
-            let c = (rand(w) * n as f32) as usize % n.max(1);
-            if !pick.contains(&c) { pick[slot] = c; break; }
-        }
-    }
-    for (slot, &c) in pick.iter().enumerate() { w.cards[slot] = pool[c.min(n.saturating_sub(1))]; }
-    w.screen = CARDS;
-    w.idle = 0.;
-}
-
-fn take(w: &mut World, k: usize) {
-    let c = w.cards[k.min(2)];
-    if c.kind == SKILL_CARD { let r = &mut w.ranks[c.idx as usize]; *r = (*r + 1).min(MAX_RANK); }
-    else {
-        w.perks[c.idx as usize] += 1;
-        if c.idx as usize == HEART { w.max_life += 25.; w.life += 25.; }
-    }
-    w.pending = w.pending.saturating_sub(1);
-    w.screen = PLAY;
-    if w.pending > 0 { deal(w); }
-}
-
-// --- the built-in player: it stays out of reach and walks to the light ------------------------------------------
-fn bot_move(w: &World) -> (f32, f32) {
-    let (mut dx, mut dz) = (0f32, 0f32);
-    for f in w.foes.iter().filter(|f| f.alive != 0) {
-        let (ax, az) = (w.x - f.x, w.z - f.z);
-        let d = ax.hypot(az).max(0.1);
-        let keep = HEROES[w.hero as usize].range.min(4.) + 1.;
-        if d < keep + 2. { let push = (keep + 2. - d) / d; dx += ax / d * push; dz += az / d * push; }
-    }
-    for s in w.shots.iter().filter(|s| s.alive != 0 && s.foe != 0) {
-        let (ax, az) = (w.x - s.x, w.z - s.z);
-        let d = ax.hypot(az).max(0.1);
-        if d < 3. { dx += -s.vz.signum() * 0.5 + ax / d; dz += s.vx.signum() * 0.5 + az / d; }
-    }
-    for f in w.fx.iter().filter(|f| f.kind == WIND && f.t > 0.) {
-        let (ax, az) = (w.x - f.x, w.z - f.z);
-        let d = ax.hypot(az).max(0.1);
-        if d < f.r + 1. { dx += ax / d * 4.; dz += az / d * 4.; }
-    }
-    // The light pulls: the nearest orb, more strongly the less there is to run from.
-    if let Some(o) = w.orbs.iter().filter(|o| o.alive != 0).min_by(|a, b| (a.x - w.x).hypot(a.z - w.z).total_cmp(&(b.x - w.x).hypot(b.z - w.z))) {
-        let (ox, oz) = (o.x - w.x, o.z - w.z);
-        let d = ox.hypot(oz).max(0.1);
-        let pull = if dx.hypot(dz) < 0.3 { 1. } else { 0.6 };
-        dx += ox / d * pull;
-        dz += oz / d * pull;
-    }
-    if dx.hypot(dz) < 0.3 {
-        // Nothing to run from and nothing to fetch: circle slowly.
-        let a = w.t * 0.3;
-        return (a.cos() * 0.4, a.sin() * 0.4);
-    }
-    (dx, dz)
-}
-
-fn bot_card(w: &World) -> u32 {
-    // Skills first (new ones most), then damage and life.
-    let score = |c: &Card| match c.kind {
-        SKILL_CARD => if w.ranks[c.idx as usize] == 0 { 10 } else { 6 },
-        _ => match c.idx as usize { EDGE | HASTE | FOCUS => 5, HEART | GUARD => 4, _ => 3 },
-    };
-    (0..3).max_by_key(|&k| score(&w.cards[k])).unwrap_or(0) as u32
+    for r in w.rings.iter_mut() { r.t -= dt; }
+    for a in w.arcs.iter_mut() { a.t -= dt; }
+    for f in w.floats.iter_mut() { f.t -= dt; }
+    for d in w.dying.iter_mut() { d.t -= dt; }
+    for f in w.hit_flash.iter_mut() { f.1 -= dt; }
+    for t in w.toasts.iter_mut() { t.t -= dt; }
+    w.banner.t -= dt;
+    w.shake = (w.shake - dt).max(0.);
+    w.lunge = (w.lunge - dt * 6.).max(0.);
+    w.flash = (w.flash - dt * 1.6).max(0.);
 }
